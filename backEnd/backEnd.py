@@ -1,4 +1,5 @@
 ﻿import threading
+import time
 
 # onefile 的解压目录挂久了会被系统清理掏空（见 src/units/meipass_lock.py），所以占住它排在其余 import 之前；
 # 清上次的残留必须在占住之后，它靠「活着的实例都占着文件」来分辨死活。开发态三个函数都什么也不做。
@@ -12,7 +13,7 @@ from flask_cors import CORS
 
 from src.db_manager import init_database
 from src.db_manager.migration_gate import migration_gate
-from src.db_manager.database import DatabaseManager
+from src.db_manager.database import DatabaseManager, write_bootstrap_db_config
 from src.units.auto_process.task_scheduler import get_scheduler
 
 from src.API import backendV2_blueprint
@@ -28,9 +29,6 @@ if not bundle_in_place():
                      " —— 多半是升级 PyInstaller 后 _PYI_ARCHIVE_FILE 没了，见 src/units/meipass_lock.py", "warning")
 if _bundle_swept:
     logger.write_log(f"已清掉 {_bundle_swept} 份上次没退干净留下的解压目录", "info")
-
-# 当前版本号
-CURRENT_VERSION = '2.8.0'
 
 # 后端 API 应用 (端口 9001)
 app = Flask(__name__)
@@ -83,7 +81,28 @@ def _pause_during_migration():
     return response
 
 
+def _wait_for_mysql():
+    """
+    配置为 MySQL 但连不上时一直等待重试，不回退到本地 SQLite：
+    回退后新数据会写进另一个库，登录设置和凭据也会变成旧副本。
+    确实要改用 SQLite 时，用 --use-sqlite 启动一次。
+    """
+    if '--use-sqlite' in sys.argv:
+        write_bootstrap_db_config({'db_type': 'sqlite'})
+        DatabaseManager().reconfigure()
+        print("已按 --use-sqlite 切换为本地 SQLite")
+        return
+    while DatabaseManager().mysql_unavailable():
+        msg = "MySQL 连接失败，10 秒后重试；数据库恢复前不会启动服务。如需改用本地 SQLite，请加参数 --use-sqlite 启动"
+        print(f"⚠️  {msg}")
+        logger.write_log(msg, 'error')
+        time.sleep(10)
+        DatabaseManager().reconfigure()
+
+
 def blankEndApi():
+    _wait_for_mysql()
+
     # 初始化数据库（单进程，初始化一次即可）
     if not init_database():
         print("❌ 数据库初始化失败，程序退出")

@@ -191,24 +191,6 @@
                 </div>
 
                 <div class="custom-config-field">
-                  <div class="field-label">是否自动购买</div>
-                  <div class="field-control">
-                    <el-select
-                      v-model="customConfigForm['是否自动购买']"
-                      placeholder="请选择"
-                      style="width: 100px;"
-                    >
-                      <el-option
-                        v-for="option in booleanOptions"
-                        :key="`rename-auto-buy-${option.value}`"
-                        :label="option.label"
-                        :value="option.value"
-                      />
-                    </el-select>
-                  </div>
-                </div>
-
-                <div class="custom-config-field">
                   <div class="field-label">只查询中文</div>
                   <div class="field-control">
                     <el-select
@@ -454,6 +436,8 @@
       title="确认付款"
       width="600px"
       :close-on-click-modal="false"
+      :show-close="!buyingYYYP"
+      :close-on-press-escape="!buyingYYYP"
       class="yyyp-buy-dialog"
     >
       <div v-loading="yyypBuyDetailLoading" class="yyyp-buy-content">
@@ -471,11 +455,6 @@
             <div class="commodity-info-details">
               <h3>{{ yyypBuyDetail.commodity.commodityName }}</h3>
               <el-descriptions :column="1" border size="small">
-                <el-descriptions-item v-if="yyypBuyDetail.orderNo" label="订单号">
-                  <span style="color: var(--accent-blue); font-size: 14px; font-weight: bold;">
-                    {{ yyypBuyDetail.orderNo }}
-                  </span>
-                </el-descriptions-item>
                 <el-descriptions-item label="价格">
                   <span style="color: var(--accent-red-light); font-size: 18px; font-weight: bold;">
                     {{ yyypBuyDetail.commodity.sellPrice }}
@@ -494,32 +473,6 @@
               </el-descriptions>
             </div>
           </div>
-
-          <!-- 支付方式 -->
-          <div class="payment-section">
-            <div class="payment-info" v-if="filteredYYYPPayList.length > 0">
-              <span style="font-size: 16px; font-weight: 600; margin-right: 20px;">支付方式</span>
-              <img
-                :src="filteredYYYPPayList[0].channelLogo"
-                :alt="filteredYYYPPayList[0].channelName"
-                style="width: 24px; height: 24px; vertical-align: middle; margin-right: 8px;"
-              />
-              <span style="font-size: 14px;">{{ filteredYYYPPayList[0].channelName }}</span>
-              <span v-if="filteredYYYPPayList[0].balance" style="color: var(--accent-green); margin-left: 10px; font-weight: bold;">
-                ¥{{ filteredYYYPPayList[0].balance }}
-              </span>
-            </div>
-          </div>
-
-          <!-- 购买选项 -->
-          <div class="buy-options-section">
-            <el-checkbox v-model="yyypBuyForm.autoConfirmPayment">
-              自动确认支付
-            </el-checkbox>
-            <el-checkbox v-model="yyypBuyForm.pollPayment">
-              轮询支付状态
-            </el-checkbox>
-          </div>
         </div>
 
         <div v-else-if="!yyypBuyDetailLoading" class="no-detail-section">
@@ -529,14 +482,14 @@
 
       <template #footer>
         <span class="dialog-footer">
-          <el-button @click="cancelYYYPOrder">取消订单</el-button>
+          <el-button :disabled="buyingYYYP" @click="yyypBuyDialogVisible = false">取消</el-button>
           <el-button
             type="primary"
             :loading="buyingYYYP"
-            :disabled="!yyypBuyDetail || yyypBuyDetailLoading || !isYYYPBalanceSufficient"
+            :disabled="!yyypBuyDetail || yyypBuyDetailLoading"
             @click="confirmYYYPBuy"
           >
-            {{ isYYYPBalanceSufficient ? '确认付款' : '余额不足' }}
+            确认付款
           </el-button>
         </span>
       </template>

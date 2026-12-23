@@ -2,14 +2,28 @@
 chcp 65001 >nul
 echo Starting PyInstaller packaging process...
 
-:: Set version number (modify this for each release)
-set VERSION=v2.8.0
+:: 版本号只在 backEnd\src\version.py 里改，这里读取（package.json 随后按它同步）
+set VERSION_NUM=
+for /f "tokens=2 delims='" %%v in ('findstr /b /c:"CURRENT_VERSION" "backEnd\src\version.py"') do set "VERSION_NUM=%%v"
+if not defined VERSION_NUM (
+    echo Error: cannot read CURRENT_VERSION from backEnd\src\version.py
+    pause
+    exit /b 1
+)
+set VERSION=v%VERSION_NUM%
+echo Release version: %VERSION%
+
+:: 发布包必需、但不在 git 里的文件：缺了就别打包，否则用户更新后服务起不来
+for %%F in ("Releases\start_all.bat" "Releases\conf.ini" "update.bat") do (
+    if not exist "%%~F" (
+        echo Error: required file missing: %%~F
+        pause
+        exit /b 1
+    )
+)
 
 :: Sync version to package.json
 echo Syncing version to package.json...
-:: Extract version number (remove 'v' prefix if present)
-set VERSION_NUM=%VERSION%
-if "%VERSION_NUM:~0,1%"=="v" set VERSION_NUM=%VERSION_NUM:~1%
 :: Update package.json using PowerShell (single-line command; [char]34 avoids quote escaping in batch)
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$f=(Resolve-Path 'WebSite\package.json').Path; $c=[IO.File]::ReadAllText($f); $q=[string][char]34; $pat=$q+'version'+$q+'\s*:\s*'+$q+'([^'+$q+']+)'+$q; $old='unknown'; if ($c -match $pat) { $old=$matches[1] }; $c=[regex]::Replace($c,$pat,($q+'version'+$q+': '+$q+$env:VERSION_NUM+$q)); [IO.File]::WriteAllText($f,$c,(New-Object Text.UTF8Encoding $false)); Write-Host ('Version synced: '+$old+' to '+$env:VERSION_NUM)"
 if %errorlevel% neq 0 (
@@ -62,11 +76,15 @@ if exist "WebSite" (
     echo Building WebSite production bundle...
     cd WebSite
 
+    rem 先删旧产物：构建失败时不会把上一次的页面打进包里
+    if exist "dist" rmdir /s /q "dist"
+
     :: Install dependencies if node_modules doesn't exist
     if not exist "node_modules" (
         echo Installing WebSite dependencies...
         call npm install
-        if %errorlevel% neq 0 (
+        rem 括号块里的 %%errorlevel%% 在解析时就展开了，检测不到失败，要用 if errorlevel
+        if errorlevel 1 (
             echo Error: Failed to install WebSite dependencies
             cd ..
             pause
@@ -75,7 +93,7 @@ if exist "WebSite" (
     )
 
     call npm run build
-    if %errorlevel% neq 0 (
+    if errorlevel 1 (
         echo Error: Failed to build WebSite
         cd ..
         pause
@@ -135,7 +153,7 @@ if /i "%BROWSER_EXISTS%"=="False" (
     if exist "install_playwright_browsers.bat" (
         echo Running install_playwright_browsers.bat...
         call install_playwright_browsers.bat
-        if %errorlevel% neq 0 (
+        if errorlevel 1 (
             echo Warning: Browser installation may have failed.
             echo Trying direct installation...
             playwright install chromium 2>nul

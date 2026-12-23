@@ -1,6 +1,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { parseBatchResult } from '@/utils/batchResult.js'
 import { Loading, CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import axios from 'axios'
 import { API_CONFIG, apiUrls } from '@/config/api.js'
@@ -92,7 +93,8 @@ export default {
     // 租赁改价相关
     const rentPriceFormData = ref(null)  // 租赁改价表单数据
     const rentInitData = ref(null)  // 租赁初始化数据
-    const steamId = ref('')  // 当前操作的完整 Steam ID
+    // 当前账号的完整 Steam ID：始终跟随所选账号，否则改价会用错账号的 token
+    const steamId = computed(() => accountList.value.find(acc => acc.id === selectedAccount.value)?.steam_id || '')
 
     // 转租改价相关
     const subleasePriceFormData = ref(null)  // 转租改价表单数据
@@ -117,6 +119,7 @@ export default {
           float: item.weapon_float || item.float,
           paintseed: item.paintseed,
           trade_type: 'lease',  // 标记为租赁
+          currentTradeMode: item.can_sell ? 2 : 1,  // 当前是否可租可售
           weapon_classID: {
             yyyp_Price: item.deposit_amount || item.yyyp_price || item.market_price,
             yyyp_id: item.template_id || item.yyyp_id
@@ -141,6 +144,7 @@ export default {
         float: item.weapon_float || item.float,
         paintseed: item.paintseed,
         trade_type: 'lease',  // 标记为租赁
+        currentTradeMode: item.can_sell ? 2 : 1,  // 当前是否可租可售
         weapon_classID: {
           yyyp_Price: item.deposit_amount || item.yyyp_price || item.market_price,
           yyyp_id: item.template_id || item.yyyp_id
@@ -342,6 +346,9 @@ export default {
       displayMode.value = tradeType === 'offer' ? 'list' : 'card'
     }
 
+    // 在售数据请求序号：切换账号或交易类型后，晚到的旧响应直接丢弃
+    let onSaleLoadSeq = 0
+
     // 加载在售数据
     const loadOnSaleData = async () => {
       if (!selectedAccount.value) {
@@ -349,19 +356,28 @@ export default {
         return
       }
 
+      const seq = ++onSaleLoadSeq
+      onSaleData.value = []
+
       // 报价处理、已租出、秒到账类型由各自组件加载数据，这里不需要处理
       if (selectedTradeType.value === 'offer' || selectedTradeType.value === 'rented_out' || selectedTradeType.value === 'instant') {
+        loading.value = false
         return
       }
 
       loading.value = true
       try {
         let response
+        const post = async (url, body) => {
+          const res = await axios.post(url, body)
+          if (seq !== onSaleLoadSeq) throw new Error('已切换账号或类型')
+          return res
+        }
 
         // 根据交易类型选择不同的API
         if (selectedTradeType.value === 'lease') {
           // 租赁类型：调用租赁列表API
-          response = await axios.post(apiUrls.yyypGetLeaseList(), {
+          response = await post(apiUrls.yyypGetLeaseList(), {
             steamId: accountList.value.find(acc => acc.id === selectedAccount.value)?.steam_id || '',
             page: 1,
             pageSize: 1000
@@ -409,6 +425,8 @@ export default {
                 on_sale_time: item.statusDesc || null,  // 在售时间描述（如"在售1天"）
                 platform: 'yyyp',
                 trade_type: 'lease',
+                can_sell: Number(item.commodityCanSell) === 1,  // 是否同时在出售
+                sell_amount: item.sellAmount,  // 出售价，可租可售时改租金要原样带回
                 account_id: selectedAccount.value,
                 // 租赁特有字段
                 lease_max_days: item.leaseMaxDays,  // 最大出租天数
@@ -427,7 +445,7 @@ export default {
           }
         } else if (selectedTradeType.value === 'sublease') {
           // 转租类型：调用转租列表API
-          response = await axios.post(apiUrls.yyypGetSubleaseList(), {
+          response = await post(apiUrls.yyypGetSubleaseList(), {
             steamId: accountList.value.find(acc => acc.id === selectedAccount.value)?.steam_id || '',
             page: 1,
             pageSize: 1000
@@ -494,7 +512,7 @@ export default {
           }
         } else if (selectedTradeType.value === 'presale') {
           // 预售类型：调用预售列表API
-          response = await axios.post(apiUrls.yyypGetPresaleList(), {
+          response = await post(apiUrls.yyypGetPresaleList(), {
             steamId: accountList.value.find(acc => acc.id === selectedAccount.value)?.steam_id || '',
             page: 1,
             pageSize: 1000
@@ -556,7 +574,7 @@ export default {
           }
         } else if (selectedTradeType.value === 'transfer') {
           // 过户类型：租赁过户商品与出售商品同源，由 Spider 按 isLeaseTransfer 过滤后返回
-          response = await axios.post(apiUrls.yyypGetTransferList(), {
+          response = await post(apiUrls.yyypGetTransferList(), {
             steamId: accountList.value.find(acc => acc.id === selectedAccount.value)?.steam_id || '',
             page: 1,
             pageSize: 1000
@@ -617,7 +635,7 @@ export default {
           }
         } else if (selectedTradeType.value === 'sale') {
           // 出售类型：直接调用Spider API获取原始数据并解析
-          response = await axios.post(apiUrls.yyypGetSellList(), {
+          response = await post(apiUrls.yyypGetSellList(), {
             steamId: accountList.value.find(acc => acc.id === selectedAccount.value)?.steam_id || '',
             page: 1,
             pageSize: 1000
@@ -691,7 +709,7 @@ export default {
           }
         } else {
           // 其他类型：调用原有的在售商品API
-          response = await axios.post(apiUrls.getOnSaleItems(), {
+          response = await post(apiUrls.getOnSaleItems(), {
             platform: 'yyyp',
             account_id: selectedAccount.value,
             trade_type: selectedTradeType.value
@@ -701,16 +719,21 @@ export default {
             onSaleData.value = response.data.data || []
             // 缓存其他类型数量（transfer等）
             cacheTradeTypeCount(selectedTradeType.value, onSaleData.value.length)
-            ElMessage.success('加载成功')
+            if (response.data.truncated) {
+              ElMessage.warning(`商品过多，列表未显示完整（已显示 ${onSaleData.value.length} 件）`)
+            } else {
+              ElMessage.success('加载成功')
+            }
           } else {
             ElMessage.error(response.data?.message || '加载失败')
           }
         }
       } catch (error) {
+        if (seq !== onSaleLoadSeq) return
         console.error('加载在售数据失败:', error)
         ElMessage.error('加载失败: ' + error.message)
       } finally {
-        loading.value = false
+        if (seq === onSaleLoadSeq) loading.value = false
       }
     }
 
@@ -736,6 +759,7 @@ export default {
 
     // 检查并加载初始数据（同时检查出售和报价处理）
     const checkAndLoadInitialData = async () => {
+      const seq = ++onSaleLoadSeq
       try {
         // 获取 steamId
         const steamId = accountList.value.find(acc => acc.id === selectedAccount.value)?.steam_id || ''
@@ -770,6 +794,9 @@ export default {
           offerCount.value = 0
         }
 
+        // 期间用户已切换账号或类型，数据由对应的加载流程负责
+        if (seq !== onSaleLoadSeq) return
+
         // 如果localStorage中保存的不是出售或报价处理，直接加载该类型数据
         if (selectedTradeType.value !== 'sale' && selectedTradeType.value !== 'offer') {
           loadOnSaleData()
@@ -782,6 +809,7 @@ export default {
           page: 1,
           pageSize: 1000  // 直接获取完整数据，避免后续重复请求
         }).catch(() => null)
+        if (seq !== onSaleLoadSeq) return
 
         // 如果报价处理有数据且当前在出售页，则跳转到报价页；否则保持当前 URL
         const currentSub = route.params.subType
@@ -868,6 +896,7 @@ export default {
 
     // 处理账号变化
     const handleAccountChange = () => {
+      selectedItems.value = []
       loadOnSaleData()
     }
 
@@ -893,7 +922,7 @@ export default {
         openSubleasePriceDialog(item)
       } else {
         // 打开简单售价改价对话框
-        updatePriceForm.value.newPrice = item.sale_price
+        updatePriceForm.value.newPrice = String(item.sale_price ?? '')  // 输入框按字符串处理
         updatePriceDialogVisible.value = true
       }
     }
@@ -1029,7 +1058,6 @@ export default {
         loading.value = true
 
         // 获取完整的 Steam ID（从 accountList 中查找）
-        steamId.value = accountList.value.find(acc => acc.id === selectedAccount.value)?.steam_id || ''
 
         if (!steamId.value) {
           ElMessage.error('无法获取Steam ID，请重新选择账号')
@@ -1096,7 +1124,6 @@ export default {
         loading.value = true
 
         // 获取完整的 Steam ID（从 accountList 中查找）
-        steamId.value = accountList.value.find(acc => acc.id === selectedAccount.value)?.steam_id || ''
 
         if (!steamId.value) {
           ElMessage.error('无法获取Steam ID，请重新选择账号')
@@ -1199,6 +1226,56 @@ export default {
       return list
     }
 
+    // 组装单件租赁/转租改价参数。表单里的交易方式、0CD、租送活动都是逐件设置的
+    const buildRentChangeItem = (originalItem, formItem, rentDays) => {
+      const config = {
+        CommodityId: parseInt(originalItem.commodity_id || originalItem.id),
+        CompensationType: 7,
+        IsCanLease: true,
+        IsCanSold: formItem.tradeMode === 2,
+        LeaseDeposit: String(formItem.depositPrice),
+        LeaseMaxDays: rentDays,
+        LeaseUnitPrice: formItem.shortRentPrice,  // 短租单价
+        LongLeaseUnitPrice: formItem.longRentPrice,  // 长租单价
+        NomarlChargePercent: "0.25",
+        OpenLeaseActivity: formItem.rentActivity || false,
+        OriginCompensationType: 7,
+        Remark: "",
+        SupportZeroCD: formItem.zeroCooldown ? 1 : 0,
+        UseDepositSafeguard: 1,
+        VipChargePercent: "0.2",
+        VipSwitchStatus: 1
+      }
+
+      // 仍在出售的商品保持原售价
+      if (config.IsCanSold && originalItem.sell_amount) {
+        config.Price = String(originalItem.sell_amount)
+      }
+      if (formItem.zeroCooldown) {
+        config.ZeroCDConfig = {
+          MinCoefficient: String(formItem.marketDynamicPricingMinCoefficient || '95'),
+          PricingType: 0
+        }
+      }
+      return config
+    }
+
+    // 展示批量结果。有失败时弹框列出原因，返回 { success, fail, errors }；全部成功返回 null
+    const showBatchFailures = (body, action, items) => {
+      const result = parseBatchResult(body)
+      if (!result.fail) return null
+      const lines = items
+        .filter(item => result.errors.has(String(item.commodity_id || item.id)))
+        .map(item => `${getCardTitle(item)}：${result.errors.get(String(item.commodity_id || item.id))}`)
+      ElMessageBox.alert(
+        `成功：${result.success ?? Math.max(0, items.length - result.fail)} 件\n失败：${result.fail} 件` +
+          (lines.length ? `\n\n${lines.slice(0, 20).join('\n')}` : body.message ? `\n\n${body.message}` : ''),
+        `${action}结果`,
+        { confirmButtonText: '知道了', type: 'warning', customStyle: { whiteSpace: 'pre-line' } }
+      ).catch(() => {})
+      return result
+    }
+
     // 提交租赁改价（此处省略了具体实现，太长了）
     const confirmRentPriceUpdate = async (submitData) => {
 
@@ -1209,39 +1286,11 @@ export default {
         const isBatch = selectedItems.value.length > 0 && !selectedItem.value
 
         // 统一使用 Commoditys 数组格式（单个和批量都使用同一个API）
-        const itemsToProcess = isBatch ? selectedItems.value : [selectedItem.value]
+        const itemsToProcess = isBatch ? [...selectedItems.value] : [selectedItem.value]
 
-        const Commoditys = submitData.items.map((formItem, index) => {
-          const originalItem = itemsToProcess[index]
-
-          const config = {
-            CommodityId: parseInt(originalItem.commodity_id || originalItem.id),
-            CompensationType: 7,
-            IsCanLease: true,
-            IsCanSold: submitData.tradeMode === 2,
-            LeaseDeposit: String(formItem.depositPrice),
-            LeaseMaxDays: submitData.rentDays,
-            LeaseUnitPrice: formItem.shortRentPrice,  // 短租单价
-            LongLeaseUnitPrice: formItem.longRentPrice,  // 长租单价
-            NomarlChargePercent: "0.25",
-            OpenLeaseActivity: submitData.services?.rentActivity || false,
-            OriginCompensationType: 7,
-            Remark: "",
-            SupportZeroCD: submitData.services?.zeroCooldown ? 1 : 0,
-            UseDepositSafeguard: 1,
-            VipChargePercent: "0.2",
-            VipSwitchStatus: 1
-          }
-
-          if (submitData.services?.zeroCooldown) {
-            config.ZeroCDConfig = {
-              MinCoefficient: "95",
-              PricingType: 0
-            }
-          }
-
-          return config
-        })
+        const Commoditys = submitData.items.map((formItem, index) =>
+          buildRentChangeItem(itemsToProcess[index], formItem, submitData.rentDays)
+        )
 
         const requestData = {
           steamId: steamId.value,
@@ -1255,11 +1304,16 @@ export default {
         const response = await postChangePrice(apiUrl, requestData, buildRentLowPriceItems(itemsToProcess, submitData.items))
         if (!response) return
 
-        if (response.data && response.data.success) {
-          ElMessage.success(isBatch ? '批量改价成功' : '改价成功')
+        const failures = showBatchFailures(response.data, '改价', itemsToProcess)
+        if (failures && failures.success === 0) return  // 全部失败：保留表单和选中项
+        if (failures || (response.data && response.data.success)) {
+          if (!failures) ElMessage.success(isBatch ? '批量改价成功' : '改价成功')
           rentPriceDialogVisible.value = false
           selectedItem.value = null
-          selectedItems.value = []
+          // 失败的保留选中，便于重试
+          selectedItems.value = failures && isBatch
+            ? itemsToProcess.filter(item => failures.errors.has(String(item.commodity_id || item.id)))
+            : []
           // 重新加载在售数据
           await loadOnSaleData()
         } else {
@@ -1283,39 +1337,11 @@ export default {
         const isBatch = selectedItems.value.length > 0 && !selectedItem.value
 
         // 统一使用 Commoditys 数组格式（单个和批量都使用同一个API）
-        const itemsToProcess = isBatch ? selectedItems.value : [selectedItem.value]
+        const itemsToProcess = isBatch ? [...selectedItems.value] : [selectedItem.value]
 
-        const Commoditys = submitData.items.map((formItem, index) => {
-          const originalItem = itemsToProcess[index]
-
-          const config = {
-            CommodityId: parseInt(originalItem.commodity_id || originalItem.id),
-            CompensationType: 7,
-            IsCanLease: true,
-            IsCanSold: submitData.tradeMode === 2,
-            LeaseDeposit: String(formItem.depositPrice),
-            LeaseMaxDays: submitData.rentDays,
-            LeaseUnitPrice: formItem.shortRentPrice,  // 短租单价
-            LongLeaseUnitPrice: formItem.longRentPrice,  // 长租单价
-            NomarlChargePercent: "0.25",
-            OpenLeaseActivity: submitData.services?.rentActivity || false,
-            OriginCompensationType: 7,
-            Remark: "",
-            SupportZeroCD: submitData.services?.zeroCooldown ? 1 : 0,
-            UseDepositSafeguard: 1,
-            VipChargePercent: "0.2",
-            VipSwitchStatus: 1
-          }
-
-          if (submitData.services?.zeroCooldown) {
-            config.ZeroCDConfig = {
-              MinCoefficient: "95",
-              PricingType: 0
-            }
-          }
-
-          return config
-        })
+        const Commoditys = submitData.items.map((formItem, index) =>
+          buildRentChangeItem(itemsToProcess[index], formItem, submitData.rentDays)
+        )
 
         const requestData = {
           steamId: steamId.value,
@@ -1329,11 +1355,16 @@ export default {
         const response = await postChangePrice(apiUrl, requestData, buildRentLowPriceItems(itemsToProcess, submitData.items))
         if (!response) return
 
-        if (response.data && response.data.success) {
-          ElMessage.success(isBatch ? '批量转租改价成功' : '转租改价成功')
+        const failures = showBatchFailures(response.data, '转租改价', itemsToProcess)
+        if (failures && failures.success === 0) return  // 全部失败：保留表单和选中项
+        if (failures || (response.data && response.data.success)) {
+          if (!failures) ElMessage.success(isBatch ? '批量转租改价成功' : '转租改价成功')
           subleasePriceDialogVisible.value = false
           selectedItem.value = null
-          selectedItems.value = []
+          // 失败的保留选中，便于重试
+          selectedItems.value = failures && isBatch
+            ? itemsToProcess.filter(item => failures.errors.has(String(item.commodity_id || item.id)))
+            : []
           // 重新加载在售数据
           await loadOnSaleData()
         } else {
@@ -1452,7 +1483,6 @@ export default {
           loading.value = true
 
           // 获取完整的 Steam ID
-          steamId.value = accountList.value.find(acc => acc.id === selectedAccount.value)?.steam_id || ''
 
           if (!steamId.value) {
             ElMessage.error('无法获取Steam ID，请重新选择账号')
@@ -1495,7 +1525,6 @@ export default {
           loading.value = true
 
           // 获取完整的 Steam ID
-          steamId.value = accountList.value.find(acc => acc.id === selectedAccount.value)?.steam_id || ''
 
           if (!steamId.value) {
             ElMessage.error('无法获取Steam ID，请重新选择账号')
@@ -1600,11 +1629,13 @@ export default {
 
     // 确认批量改价
     const confirmBatchChangePrice = async () => {
+      if (updating.value) return
+      const items = [...selectedItems.value]
       try {
         updating.value = true
 
         // 使用用户输入的每个价格
-        const priceUpdates = selectedItems.value.map((item, index) => {
+        const priceUpdates = items.map((item, index) => {
           const newPrice = parseFloat(batchChangePriceForm.value.individualPrices[index])
           if (isNaN(newPrice) || newPrice <= 0) {
             throw new Error(`第 ${index + 1} 个商品的价格无效`)
@@ -1616,7 +1647,7 @@ export default {
         })
 
         // 预售商品改价前，悠悠要求先过一道预检查
-        if (selectedItems.value[0]?.trade_type === 'presale') {
+        if (items[0]?.trade_type === 'presale') {
           const preCheck = await axios.post(apiUrls.yyypPresaleChangePricePreCheck(), {
             steamId: steamId.value,
             commodityIdList: priceUpdates.map(p => p.id)
@@ -1634,7 +1665,7 @@ export default {
             steamId: steamId.value,
             priceUpdates: priceUpdates
           },
-          selectedItems.value.map((item, index) => ({
+          items.map((item, index) => ({
             name: getCardTitle(item),
             oldPrice: item.sale_price,
             newPrice: priceUpdates[index].newPrice
@@ -1650,7 +1681,7 @@ export default {
           const successCount = results.length - failedItems.length
 
           // 更新每个商品的状态
-          selectedItems.value.forEach((item, index) => {
+          items.forEach((item, index) => {
             const itemId = String(item.id || item.commodity_id)
             const result = results.find(r => String(r.CommodityId) === itemId)
 
@@ -1742,8 +1773,12 @@ export default {
         return
       }
 
+      // 确认后处理的就是这一批，执行中不再读页面选中状态
+      const processedItems = [...selectedItems.value]
+      const accountId = selectedAccount.value
+
       // 判断选中物品的交易类型
-      const firstItem = selectedItems.value[0]
+      const firstItem = processedItems[0]
       const actionText = firstItem.trade_type === 'sublease'
         ? '取消转租'
         : firstItem.trade_type === 'transfer' ? '取消过户' : '下架'
@@ -1751,11 +1786,11 @@ export default {
 
       try {
         // 预售下架会扣定金，先取悠悠的定金提示让用户确认（与 APP 一致）
-        let confirmMessage = `确定要批量${actionText} ${selectedItems.value.length} 件物品吗？`
+        let confirmMessage = `确定要批量${actionText} ${processedItems.length} 件物品吗？`
         if (firstItem.trade_type === 'presale') {
           const initRes = await axios.post(apiUrls.yyypPresaleOffShelfInit(), {
             steamId,
-            commodityIds: selectedItems.value.map(item => item.id)
+            commodityIds: processedItems.map(item => item.id)
           })
           if (!initRes.data?.success) {
             ElMessage.error(initRes.data?.message || '预售下架预检查失败')
@@ -1783,7 +1818,7 @@ export default {
 
         if (firstItem.trade_type === 'sublease') {
           // 批量取消转租
-          const orderNoList = selectedItems.value.map(item => item.order_no || item.id)
+          const orderNoList = processedItems.map(item => item.order_no || item.id)
           response = await axios.post(apiUrls.yyypCancelSublease(), {
             steamId: steamId,
             orderNoList: orderNoList
@@ -1792,7 +1827,7 @@ export default {
           // 批量取消过户：卖家侧动作是"业主取消过户"，不是通用下架
           response = await axios.post(apiUrls.yyypCancelTransfer(), {
             steamId: steamId,
-            items: selectedItems.value.map(item => ({
+            items: processedItems.map(item => ({
               commodityId: item.id,
               orderId: item.order_id || item.order_no
             }))
@@ -1801,11 +1836,11 @@ export default {
           // 批量预售下架：走 commodity-agg 下的预售专用接口
           response = await axios.post(apiUrls.yyypPresaleOffShelf(), {
             steamId: steamId,
-            commodityIds: selectedItems.value.map(item => item.id)
+            commodityIds: processedItems.map(item => item.id)
           })
         } else if (firstItem.trade_type === 'lease' || firstItem.trade_type === 'sale') {
           // 批量下架租赁/出售物品
-          const ids = selectedItems.value.map(item => item.id)
+          const ids = processedItems.map(item => item.id)
           response = await axios.post(apiUrls.yyypOffShelf(), {
             steamId: steamId,
             ids: ids
@@ -1815,12 +1850,13 @@ export default {
           let successCount = 0
           let failCount = 0
 
-          for (const item of selectedItems.value) {
+          for (const item of processedItems) {
             try {
-              await axios.post(apiUrls.removeFromSale(), {
+              const res = await axios.post(apiUrls.removeFromSale(), {
                 id: item.id,
-                account_id: selectedAccount.value
+                account_id: accountId
               })
+              if (!res.data?.success) throw new Error(res.data?.message || '下架失败')
               successCount++
             } catch (error) {
               console.error(`${actionText}失败:`, item.item_name, error)
@@ -1841,8 +1877,10 @@ export default {
         }
 
         // 处理悠悠有品API的响应
-        if (response.data && response.data.success) {
-          ElMessage.success(`批量${actionText}成功`)
+        const failures = showBatchFailures(response.data, `批量${actionText}`, processedItems)
+        if (failures && failures.success === 0) return  // 全部失败：保留表单和选中项
+        if (failures || (response.data && response.data.success)) {
+          if (!failures) ElMessage.success(`批量${actionText}成功`)
           selectedItems.value = []
           await loadOnSaleData(selectedTradeType.value)
         } else {

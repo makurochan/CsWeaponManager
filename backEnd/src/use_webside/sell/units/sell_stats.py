@@ -133,8 +133,8 @@ class SellStats:
             sql = f"""
             SELECT
                 COUNT(*) as total_count,
-                COALESCE(SUM(price), 0) as total_amount,
-                COALESCE(AVG(price), 0) as avg_price,
+                COALESCE(SUM(CASE WHEN status != '已取消' THEN price ELSE 0 END), 0) as total_amount,
+                COALESCE(AVG(CASE WHEN status != '已取消' THEN price ELSE NULL END), 0) as avg_price,
                 COUNT(CASE WHEN status = '已完成' THEN 1 END) as completed_count,
                 COUNT(CASE WHEN status = '已取消' THEN 1 END) as cancelled_count,
                 COUNT(CASE WHEN status = '待收货' THEN 1 END) as pending_count

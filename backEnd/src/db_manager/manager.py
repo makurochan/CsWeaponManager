@@ -13,6 +13,7 @@ from .youpin.model import YyypBuyModel, YyypSellModel, YyypLentModel, YyypMessag
 from .BUFF.model import BuffLentModel, BuffMessageboxModel
 from .csfloat.model import CsFloatBuyModel, CsFloatSellModel
 from .igxe.model import IgxeMessageboxModel, IgxeProductModel
+from .csqaq.model.csqaq_price_history import _shard_model_cache
 from .steam.model import SteamMarketModel, SteamInventoryHistoryModel, SteamInventoryHistoryIndexModel, SteamInventoryModel, SteamStockComponentsModel, UserInventoryMiningModel, SteamCollectFilterModel
 
 
@@ -72,6 +73,8 @@ class DBManager:
     def initialize_database(self) -> bool:
         """初始化数据库 - 按顺序检查并创建所有表；代码中未定义的表只报告不删除"""
         print("正在初始化数据库...")
+        # CSQAQ 分表按需创建并缓存；切换后端后新库里可能没有，清掉缓存让它重新检查
+        _shard_model_cache.clear()
 
         # 获取代码中定义的所有表名
         # 用小写集合比对：MySQL 在 Windows 下 lower_case_table_names=1，

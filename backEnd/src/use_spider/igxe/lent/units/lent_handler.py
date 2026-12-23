@@ -146,6 +146,13 @@ class LentHandler:
             if not order_id:
                 return jsonify({"success": False, "error": "缺少 order_id"}), 400
 
+            status = str(data.get('state') or '').strip()
+            status_sub = data.get('state_sub')
+
+            # 平台详情取不到状态时会传空值，不能用它覆盖已有状态
+            if not status:
+                return jsonify({"success": False, "error": "缺少 state"}), 400
+
             records = LentModel.find_all('ID = ? AND "from" = ?', (order_id, 'igxe'))
             if not records:
                 return jsonify({"success": False, "error": "未找到对应的IGXE租出订单"}), 404
@@ -153,9 +160,10 @@ class LentHandler:
             # 详情可能带回归还时间，有值才覆盖，避免把已有值清空
             rent_end_time = data.get('rent_end_time')
             for record in records:
-                record.status = data.get('state')
-                record.status_sub = data.get('state_sub')
-                record.last_status = data.get('state_sub')
+                record.status = status
+                if status_sub:
+                    record.status_sub = status_sub
+                    record.last_status = status_sub
                 if rent_end_time:
                     record.lean_end_time = rent_end_time
                 record.save()

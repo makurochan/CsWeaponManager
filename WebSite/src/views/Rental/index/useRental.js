@@ -389,14 +389,15 @@ export function useRental() {
 
   const loadFilteredStats = async () => {
     try {
-      // 使用 rental 统计接口
-      const response = await fetch(apiUrls.rentalStats(), {
-        method: 'GET',
+      const response = await fetch(apiUrls.rentalStatsFiltered(), {
+        method: 'POST',
         mode: 'cors',
         signal: createAbortSignal(statsController),
         headers: {
+          'Content-Type': 'application/json',
           'Accept': 'application/json',
         },
+        body: JSON.stringify(buildStatFilters())
       })
 
       // 检查请求是否已被取消
@@ -410,21 +411,23 @@ export function useRental() {
 
       const statsData = await response.json()
 
+      if (!statsData.success) {
+        throw new Error(statsData.message || '统计接口返回异常')
+      }
+
       allDataStats.value = {
-        totalCount: statsData.total_count ?? 0,
-        totalAmount: (statsData.total_amount ?? 0).toFixed(2),
-        avgPrice: (statsData.avg_price ?? 0).toFixed(2),
-        totalLeaseDays: statsData.total_lease_days ?? 0,
-        avgLeaseDays: (statsData.avg_lease_days ?? 0).toFixed(1),
-        rentingCount: statsData.renting_count ?? 0,
-        completedCount: statsData.completed_count ?? 0,
-        cancelledCount: statsData.cancelled_count ?? 0
+        totalCount: statsData.totalCount ?? 0,
+        totalAmount: Number(statsData.totalAmount ?? 0).toFixed(2),
+        avgPrice: Number(statsData.avgPrice ?? 0).toFixed(2),
+        totalLeaseDays: statsData.totalLeaseDays ?? 0,
+        avgLeaseDays: Number(statsData.avgLeaseDays ?? 0).toFixed(1),
+        rentingCount: statsData.rentingCount ?? 0,
+        completedCount: statsData.completedCount ?? 0,
+        cancelledCount: statsData.cancelledCount ?? 0
       }
 
       // 复用统计返回的总数作为分页总数，减少额外计数请求
-      if (typeof statsData.total_count === 'number') {
-        totalItems.value = statsData.total_count
-      }
+      totalItems.value = allDataStats.value.totalCount
     } catch (error) {
       if (error.name === 'AbortError') return
       console.error('加载统计数据失败:', error)
@@ -449,7 +452,7 @@ export function useRental() {
       status: statusFilter.value && statusFilter.value !== 'all' ? statusFilter.value : null,
       status_sub: statusSubFilter.value && statusSubFilter.value !== 'all' ? statusSubFilter.value : null,
       platform: platformFilter.value && platformFilter.value !== 'all' ? platformFilter.value : null,
-      lessor_name: lessorFilter.value && lessorFilter.value !== 'all' ? lessorFilter.value : null,
+      data_user: lessorFilter.value && lessorFilter.value !== 'all' ? lessorFilter.value : null,
       weapon_types: weaponTypeFilter.value && weaponTypeFilter.value.length > 0 ? weaponTypeFilter.value : null,
       float_ranges: floatRangeFilter.value && floatRangeFilter.value.length > 0 ? floatRangeFilter.value : null,
       search: keywordOverride !== null
@@ -466,13 +469,19 @@ export function useRental() {
   }
 
   const fetchRentalDataFiltered = async ({ min, max, keywordOverride = null, storeInSearch = false }) => {
-    const response = await fetch(apiUrls.rentalSearchByName(keywordOverride || searchText.value.trim()), {
-      method: 'GET',
+    const response = await fetch(apiUrls.rentalDataFiltered(), {
+      method: 'POST',
       mode: 'cors',
       signal: createAbortSignal(dataController),
       headers: {
+        'Content-Type': 'application/json',
         'Accept': 'application/json',
-      }
+      },
+      body: JSON.stringify({
+        filters: buildDataFilters(keywordOverride),
+        min,
+        max
+      })
     })
 
     // 检查请求是否已被取消
@@ -503,6 +512,7 @@ export function useRental() {
         lessor_name: item[7] || '',
         status: item[8] || '',
         last_status: item[9] || '',
+        status_sub: item[9] || '',
         from: item[10] || '',
         lean_start_time: item[11] || '',
         lean_end_time: item[12] || '',
@@ -550,73 +560,8 @@ export function useRental() {
       
 
       
-      // 根据状态/子状态筛选选择不同的API（子状态优先）
-      let apiUrl = apiUrls.rentalData(min, max)
-      if (statusSubFilter.value && statusSubFilter.value !== 'all') {
-        apiUrl = apiUrls.rentalDataByStatusSub(statusSubFilter.value, min, max)
-      } else if (statusFilter.value && statusFilter.value !== 'all') {
-        apiUrl = apiUrls.rentalDataByStatus(statusFilter.value, min, max)
-      }
-      
-      const response = await fetch(apiUrl, {
-        method: 'GET',
-        mode: 'cors',
-        signal: createAbortSignal(dataController),
-        headers: {
-          'Accept': 'application/json',
-        },
-      })
-
-      // 检查请求是否已被取消
-      if (dataController.value?.signal.aborted) {
-        return
-      }
-
-
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`)
-      }
-
-      const rawData = await response.json()
-      
-      // 检查数据格式
-      if (!Array.isArray(rawData)) {
-        console.error('数据格式错误，期望数组格式，实际收到:', typeof rawData)
-        throw new Error('数据格式错误')
-      }
-      
-      // 转换数组格式数据为对象格式
-      rentalData.value = rawData.map((item, index) => {
-        if (!Array.isArray(item)) {
-          console.error('数据项格式错误，期望数组，实际收到:', item)
-          return null
-        }
-
-        return {
-          id: index + 1,
-          ID: item[0] || '',
-          weapon_name: item[1] || '',
-          weapon_type: item[2] || '',
-          item_name: item[3] || '',
-          weapon_float: item[4] || 0,
-          float_range: item[5] || '',
-          price: item[6] || 0,
-          lessor_name: item[7] || '',
-          status: item[8] || '',
-          status_sub: item[9] || '',
-          from: item[10] || '',
-          lean_start_time: item[11] || '',
-          lean_end_time: item[12] || '',
-          total_Lease_Days: item[13] || 0,
-          max_Lease_Days: item[14] || 0,
-          steam_hash_name: item[15] || '',
-          sticker: item[16] || null,
-          pendant: item[17] || null,
-          rename: item[18] || '',
-          data_user: item[19] || ''
-        }
-      }).filter(item => item !== null)
-      
+      // 筛选条件必须下发到后端，否则只会在当前页的若干行里做前端过滤，翻不到的记录会被漏掉
+      await fetchRentalDataFiltered({ min, max })
 
       // 并行刷新统计（内部会更新 totalItems）
       await loadFilteredStats()
@@ -710,26 +655,22 @@ export function useRental() {
     statusSubFilter.value = ''
     statusSubList.value = []
 
-    // 如果是搜索模式，只需要更新分页，不需要重新加载数据
-    if (isSearchMode.value && searchText.value.trim()) {
-      await loadStatusSubList()
-      // 状态变更会自动通过computed属性重新计算filteredLentData
-      return
-    } else {
-      // 非搜索模式，并行加载数据
-      await Promise.all([
-        loadStatusSubList(),
-        loadRentalData(),
-        loadFilteredStats()
-      ])
-    }
+    // 关键词搜索的结果是按当时的筛选条件查的，条件变化后要重新查询
+    isSearchMode.value = false
+    await Promise.all([
+      loadStatusSubList(),
+      loadRentalData(),
+      loadFilteredStats()
+    ])
   }
+
   const handleStatusSubChange = async () => {
     currentPage.value = 1
     // 空子状态表示全部
     if (!statusSubFilter.value) {
       statusSubFilter.value = ''
     }
+    isSearchMode.value = false
     // 优化：并行加载
     await Promise.all([
       loadRentalData(),
@@ -739,6 +680,7 @@ export function useRental() {
 
   const handlePlatformChange = async () => {
     currentPage.value = 1
+    isSearchMode.value = false
     // 优化：并行加载
     await Promise.all([
       loadRentalData(),
@@ -748,6 +690,7 @@ export function useRental() {
 
   const handleLessorChange = async () => {
     currentPage.value = 1
+    isSearchMode.value = false
     // 优化：并行加载
     await Promise.all([
       loadRentalData(),
@@ -1108,9 +1051,9 @@ export function useRental() {
     }
   }
 
-  // 按类型和磨损等级搜索 - rental暂不支持，保留空实现
+  // 按类型和磨损等级搜索：筛选条件由列表接口统一处理
   const searchByTypeAndWear = async () => {
-    ElMessage.warning('借入数据暂不支持按类型和磨损筛选')
+    isSearchMode.value = false
     await loadRentalData()
   }
 

@@ -344,17 +344,17 @@ export default {
     }
 
     // 滚动到底部自动加载下一页
-    const handleScroll = () => {
-      const scrollTop = document.documentElement.scrollTop || document.body.scrollTop
-      const windowHeight = window.innerHeight
-      const docHeight = document.documentElement.scrollHeight
-      if (docHeight - scrollTop - windowHeight < 200) {
+    // 页面的滚动容器是 #app 而不是 window，scroll 不冒泡，只能在捕获阶段监听
+    const handleScroll = (event) => {
+      const scroller = event.target
+      if (scroller.id !== 'app') return
+      if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 200) {
         loadMore()
       }
     }
 
-    onMounted(() => window.addEventListener('scroll', handleScroll))
-    onUnmounted(() => window.removeEventListener('scroll', handleScroll))
+    onMounted(() => window.addEventListener('scroll', handleScroll, true))
+    onUnmounted(() => window.removeEventListener('scroll', handleScroll, true))
 
     const isSelected = (item) => selectedKeys.value.has(item.order_fulfill_guard_no)
 

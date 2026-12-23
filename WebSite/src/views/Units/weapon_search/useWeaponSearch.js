@@ -1,7 +1,7 @@
 import { ref, onMounted, onUnmounted, nextTick, unref } from 'vue'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
-import { API_CONFIG } from '@/config/api'
+import { apiUrls } from '@/config/api'
 
 /**
  * Weapon search composable for `views/Units/weapon_search/index.vue`.
@@ -31,6 +31,8 @@ export function useWeaponSearch(options = {}) {
   const hasMore = ref(true)
   const isLoadingMore = ref(false)
   let scrollTimer = null
+  let requestId = 0 // 只采用最近一次请求的结果
+  const loadMoreRef = ref(null) // 列表底部标记
   
   // 切换搜索结果折叠
   const toggleResults = () => {
@@ -114,6 +116,7 @@ export function useWeaponSearch(options = {}) {
       return
     }
     
+    const currentRequest = ++requestId
     const loading = currentPage.value === 1
     if (loading) {
       isSearching.value = true
@@ -167,6 +170,7 @@ export function useWeaponSearch(options = {}) {
       const response = await axios.get(apiUrls.weaponDetailBase(), {
         params: params
       })
+      if (currentRequest !== requestId) return
       
       if (response.data.success) {
         const newData = response.data.data || []
@@ -189,15 +193,20 @@ export function useWeaponSearch(options = {}) {
         hasMore.value = newData.length >= pageSize.value
         
       } else {
+        if (currentPage.value > 1) currentPage.value-- // 本页没加载到，下次重试同一页
         ElMessage.error(response.data.message || '搜索失败')
       }
     } catch (error) {
+      if (currentRequest !== requestId) return
       console.error('搜索饰品失败:', error)
+      if (currentPage.value > 1) currentPage.value-- // 本页没加载到，下次重试同一页
       const errorMessage = error.response?.data?.message || error.message || '搜索饰品失败'
       ElMessage.error(errorMessage)
     } finally {
-      isSearching.value = false
-      isLoadingMore.value = false
+      if (currentRequest === requestId) {
+        isSearching.value = false
+        isLoadingMore.value = false
+      }
     }
   }
   
@@ -218,6 +227,9 @@ export function useWeaponSearch(options = {}) {
   
   // 清除搜索结果
   const handleClear = () => {
+    requestId++ // 丢弃还未返回的请求
+    isSearching.value = false
+    isLoadingMore.value = false
     searchResults.value = []
     keyword.value = ''
     filters.value = {
@@ -308,7 +320,7 @@ export function useWeaponSearch(options = {}) {
     return rowIndex % 2 === 0 ? 'even-row' : 'odd-row'
   }
   
-  // 处理页面滚动事件（监听 window 滚动，因为表格可能没有自己的滚动容器）
+  // 处理页面滚动事件（实际滚动的是 #app，滚动事件不冒泡，所以在 window 上用捕获监听）
   const handlePageScroll = () => {
     // 如果没有搜索结果，不处理滚动
     if (searchResults.value.length === 0) {
@@ -331,13 +343,10 @@ export function useWeaponSearch(options = {}) {
     }
     
     scrollTimer = setTimeout(() => {
-      const scrollTop = window.pageYOffset || document.documentElement.scrollTop
-      const scrollHeight = document.documentElement.scrollHeight
-      const clientHeight = window.innerHeight
-      const distanceToBottom = scrollHeight - scrollTop - clientHeight
+      if (!loadMoreRef.value) return
+      const distanceToBottom = loadMoreRef.value.getBoundingClientRect().top - window.innerHeight
       
-      
-      // 滚动到底部触发加载更多（距离底部200px时触发）
+      // 列表底部进入可视区附近时触发加载更多（距离200px时触发）
       if (distanceToBottom < 200 && hasMore.value && !isLoadingMore.value) {
         loadMoreWeapons()
       }
@@ -346,12 +355,12 @@ export function useWeaponSearch(options = {}) {
   
   // 组件挂载时添加滚动监听
   onMounted(() => {
-    window.addEventListener('scroll', handlePageScroll)
+    window.addEventListener('scroll', handlePageScroll, true)
   })
   
   // 组件卸载时移除滚动监听
   onUnmounted(() => {
-    window.removeEventListener('scroll', handlePageScroll)
+    window.removeEventListener('scroll', handlePageScroll, true)
     if (scrollTimer) {
       clearTimeout(scrollTimer)
     }
@@ -367,6 +376,7 @@ export function useWeaponSearch(options = {}) {
     isCollapsed,
     hasMore,
     isLoadingMore,
+    loadMoreRef,
     toggleResults,
     handleWeaponTypeChange,
     loadWeaponNames,

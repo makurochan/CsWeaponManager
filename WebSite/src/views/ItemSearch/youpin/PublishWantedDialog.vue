@@ -216,7 +216,9 @@ const canSubmit = computed(() => {
 })
 
 const onPriceInput = () => {
-  formData.value.unitPrice = formData.value.unitPrice.replace(/[^0-9.]/g, '')
+  // 只保留数字、一个小数点和两位小数
+  const [int, ...rest] = formData.value.unitPrice.replace(/[^0-9.]/g, '').split('.')
+  formData.value.unitPrice = rest.length ? `${int}.${rest.join('').slice(0, 2)}` : int
 }
 
 const onQuantityInput = () => {

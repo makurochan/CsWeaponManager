@@ -290,6 +290,8 @@
       title="确认购买"
       width="560px"
       :close-on-click-modal="false"
+      :show-close="!buyingOnSale"
+      :close-on-press-escape="!buyingOnSale"
       @close="cancelOnSaleOrder"
     >
       <div v-loading="onSaleDetailLoading" class="onsale-buy-content">
@@ -354,7 +356,7 @@
         </div>
       </div>
       <template #footer>
-        <el-button @click="cancelOnSaleOrder">取消订单</el-button>
+        <el-button :disabled="buyingOnSale" @click="cancelOnSaleOrder">取消订单</el-button>
         <el-button
           type="primary"
           :loading="buyingOnSale"
@@ -369,7 +371,7 @@
 </template>
 
 <script>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Loading } from '@element-plus/icons-vue'
 import axios from 'axios'
@@ -727,13 +729,38 @@ export default {
       onSaleBalance.value !== null && onSaleBalance.value < onSalePrice.value
     )
 
+    // 打开弹窗的序号：弹窗已关闭或换了商品后，旧请求的结果一律作废
+    let onSaleOpenToken = 0
+    let onSaleOrderSteamId = ''  // 下单、支付、撤单必须是同一个账号
+
+    // 撤销指定订单；失败必须告诉用户订单号，否则订单会一直占着待支付
+    const cancelYyypOrder = async (steamId, orderNo) => {
+      try {
+        const res = await axios.post(
+          `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/cancelOrder`,
+          { steamId, orderNo }
+        )
+        if (!res.data.success) throw new Error(res.data.message)
+      } catch {
+        ElMessage.warning({
+          message: `订单 ${orderNo} 取消失败，请前往悠悠有品APP手动取消`,
+          duration: 0,
+          showClose: true
+        })
+      }
+    }
+
     const handleBuyGoods = async (item) => {
+      if (buyingOnSale.value) return
       if (!item || !item.commodityId) {
         ElMessage.warning('商品信息不完整')
         return
       }
 
       currentOnSaleItem.value = item
+      const token = ++onSaleOpenToken
+      const steamId = props.steamId
+      onSaleOrderSteamId = steamId
       onSaleDetail.value = null
       onSaleOrderNo.value = null
       onSaleWaitPaymentDataNo.value = null
@@ -747,19 +774,21 @@ export default {
 
       try {
         const detailRes = await axios.post(`${baseUrl}/getWeaponDetail`, {
-          steamId: props.steamId,
+          steamId,
           commodityId: item.commodityId.toString()
         })
+        if (token !== onSaleOpenToken) return
         if (!detailRes.data.success) throw new Error(detailRes.data.message || '获取商品详情失败')
         onSaleDetail.value = detailRes.data.data
       } catch (error) {
+        if (token !== onSaleOpenToken) return
         ElMessage.error(error.message || '获取商品详情失败')
         onSaleBuyDialogVisible.value = false
         onSaleDetailLoading.value = false
         onSaleOrderLoading.value = false
         return
       } finally {
-        onSaleDetailLoading.value = false
+        if (token === onSaleOpenToken) onSaleDetailLoading.value = false
       }
 
       const commodity = onSaleDetail.value?.commodity
@@ -775,41 +804,45 @@ export default {
 
       try {
         const orderRes = await axios.post(`${baseUrl}/createOrder`, {
-          steamId: props.steamId,
+          steamId,
           commodityId: item.commodityId.toString(),
           price: price.toString()
         })
         if (!orderRes.data.success) throw new Error(orderRes.data.message || '创建订单失败')
         const orderData = orderRes.data.data
+        if (token !== onSaleOpenToken) {
+          // 下单途中弹窗已关闭或已换商品，立即撤掉这个订单
+          await cancelYyypOrder(steamId, orderData.orderNo)
+          return
+        }
         onSaleOrderNo.value = orderData.orderNo
         onSaleWaitPaymentDataNo.value = orderData.waitPaymentDataNo
         onSalePayList.value = orderData.payList || []
       } catch (error) {
+        if (token !== onSaleOpenToken) return
         onSaleOrderError.value = error.response?.data?.message || error.message || '创建订单失败'
       } finally {
-        onSaleOrderLoading.value = false
+        if (token === onSaleOpenToken) onSaleOrderLoading.value = false
       }
     }
 
-    let _cancellingOrder = false
     const cancelOnSaleOrder = async () => {
-      if (_cancellingOrder) return
-      _cancellingOrder = true
+      // 付款途中不能撤单，结果以支付接口为准
+      if (buyingOnSale.value) return
+      onSaleOpenToken++
       onSaleBuyDialogVisible.value = false
-      if (onSaleOrderNo.value) {
-        const orderNoToCancel = onSaleOrderNo.value
-        onSaleOrderNo.value = null
-        try {
-          await axios.post(
-            `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/cancelOrder`,
-            { steamId: props.steamId, orderNo: orderNoToCancel }
-          )
-        } catch { /* 撤单失败静默处理 */ }
-      }
-      _cancellingOrder = false
+
+      const orderNo = onSaleOrderNo.value
+      if (!orderNo) return
+      onSaleOrderNo.value = null
+      await cancelYyypOrder(onSaleOrderSteamId, orderNo)
     }
+
+    // 离开页面时撤掉未支付的订单
+    onBeforeUnmount(cancelOnSaleOrder)
 
     const confirmOnSalePayment = async () => {
+      if (buyingOnSale.value) return
       if (!onSaleOrderNo.value || !onSaleWaitPaymentDataNo.value) {
         ElMessage.error('订单信息不完整，请重新打开购买窗口')
         return
@@ -819,7 +852,7 @@ export default {
         const response = await axios.post(
           `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/submitPayment`,
           {
-            steamId: props.steamId,
+            steamId: onSaleOrderSteamId,
             orderNo: onSaleOrderNo.value,
             waitPaymentDataNo: onSaleWaitPaymentDataNo.value,
             price: onSalePrice.value.toString()
@@ -835,7 +868,20 @@ export default {
           throw new Error(response.data.message || '支付失败')
         }
       } catch (error) {
-        ElMessage.error(error.response?.data?.message || error.message || '支付失败，请稍后重试')
+        const data = error.response?.data
+        if (error.response ? (data?.paymentUnknown || error.response.status === 502) : error.request) {
+          // 可能已经扣款：清掉订单号，避免关闭弹窗时把已付款的订单撤掉
+          const orderNo = onSaleOrderNo.value
+          onSaleOrderNo.value = null
+          onSaleBuyDialogVisible.value = false
+          ElMessageBox.alert(
+            data?.paymentUnknown ? data.message : `支付结果待确认，请到悠悠有品APP核对订单 ${orderNo}，确认前不要重复购买`,
+            '支付结果待确认',
+            { confirmButtonText: '知道了', type: 'warning' }
+          )
+          return
+        }
+        ElMessage.error(data?.message || error.message || '支付失败，请稍后重试')
       } finally {
         buyingOnSale.value = false
       }

@@ -11,19 +11,12 @@ export function useDataSource() {
   const { collectingSourceIds, startCollecting, stopCollecting, isCollecting } = useCollectionState()
 
   const submitting = ref(false)
-  const testing = ref(false)
-  const refreshing = ref(false)
   const editingSourceId = ref(null)
   const editDialogVisible = ref(false)
   const isListCollapsed = ref(false) // 列表收起状态
   const editSubmitting = ref(false)
   const addDialogVisible = ref(false)
   const isIndependentDataSourceMode = ref(false) // 是否是独立数据源模式
-  const steamLoginLoading = ref(false)
-  const steamQRCode = ref('') // 二维码图片base64
-  const steamQRLoading = ref(false) // 二维码生成loading
-  const steamQRStatus = ref('') // 二维码状态: waiting, success, expired
-  const steamQRCheckTimer = ref(null) // 二维码状态检查定时器
   const autoRefreshTimer = ref(null) // 数据源列表自动刷新定时器
 
   // 表单组件引用 - 用于调用子组件的cleanup方法
@@ -36,57 +29,7 @@ export function useDataSource() {
 
   // 注意：全局自动采集定时器在 main.js 中初始化，无需在组件中管理
   
-  // GetAppToken 相关状态
-  const buffTokenLoading = ref(false)  // BUFF Token 获取loading
-  const yyypTokenLoading = ref(false)  // 悠悠有品 Token 获取loading
-  const perfectWorldTokenLoading = ref(false)  // 完美世界APP Token 获取loading
-  const csfloatTokenLoading = ref(false)  // CsFloat Token 获取loading
-  const buffTokenStatus = ref('')  // BUFF Token 获取状态: waiting, success, failed
-  const yyypTokenStatus = ref('')  // 悠悠有品 Token 获取状态: waiting, success, failed
-  const perfectWorldTokenStatus = ref('')  // 完美世界APP Token 获取状态: waiting, success, failed
-  const csfloatTokenStatus = ref('')  // CsFloat Token 获取状态: waiting, success, failed
-  const tokenCheckTimer = ref(null)  // Token 获取状态检查定时器
   const proxyAddress = ref('')  // 代理地址 (从后端获取)
-  
-  // 悠悠有品短信登录相关状态
-  const yyypSmsLoginLoading = ref(false)  // 短信登录loading
-  const yyypSmsLoginStatus = ref('')  // 短信登录状态: success, failed
-  const sendingSmsCode = ref(false)  // 发送验证码loading
-  const smsCodeCountdown = ref(0)  // 验证码倒计时
-  const smsCodeTimer = ref(null)  // 验证码倒计时定时器
-  const generatingSessionId = ref(false)  // 生成SessionID loading
-  const generatingDeviceId = ref(false)  // 生成DeviceID loading
-  const editYyypSmsLoginLoading = ref(false)  // 编辑对话框短信登录loading
-  const editSendingSmsCode = ref(false)  // 编辑对话框发送验证码loading
-  const editSmsCodeCountdown = ref(0)  // 编辑对话框验证码倒计时
-  const editSmsCodeTimer = ref(null)  // 编辑对话框验证码倒计时定时器
-  const editGeneratingSessionId = ref(false)  // 编辑对话框生成SessionID loading
-  const editGeneratingDeviceId = ref(false)  // 编辑对话框生成DeviceID loading
-  
-  // 编辑对话框折叠面板状态
-  const editYyypBasicCollapse = ref([])
-  const editYyypTokenCollapse = ref([])
-  const editYyypDeviceCollapse = ref([])
-  const editYyypAdvancedCollapse = ref([])
-  const editBuffBasicCollapse = ref([])
-  const editBuffAppCollapse = ref([])
-  const editBuffDeviceCollapse = ref([])
-  const editBuffSystemCollapse = ref([])
-  const editBuffDisplayCollapse = ref([])
-  const editBuffLocaleCollapse = ref([])
-  const inputBuffCollapse = ref(['config'])
-  const inputPerfectWorldCollapse = ref([])
-  const inputCsfloatCollapse = ref([])
-  const inputCsqaqCollapse = ref(['config'])
-  const inputSteamdtCollapse = ref(['config'])
-  const inputSteamCollapse = ref([])
-  const inputYyypConfigCollapse = ref([])  // 悠悠有品配置折叠面板
-  const editSteamCollapse = ref([])
-  const editSteamLoginCollapse = ref([])
-  const editPerfectWorldCollapse = ref([])
-  const editCsfloatCollapse = ref([])
-  const editCsqaqCollapse = ref(['config'])
-  const editSteamdtCollapse = ref(['config'])
   
   const editForm = ref({
     name: '',
@@ -383,10 +326,6 @@ export function useDataSource() {
     return named ? named.config.steamName : `SteamID: ${steamID}`
   }
 
-  const getSourceTypeColor = (enabled) => {
-    return enabled ? 'success' : 'warning'
-  }
-
   // 平台 APP 图标（public/icons/platforms/<type>.png），缺图时卡片回退为文字徽标
   const PLATFORM_ICON_TYPES = ['steam', 'csfloat', 'buff', 'youpin', 'c5game', 'igxe', 'perfectworld', 'csqaq', 'steamdt']
   const getSourceIcon = (type) => {
@@ -398,38 +337,6 @@ export function useDataSource() {
       ecosteam: { text: 'ECO', color: '#0f766e' }
     }
     return badges[type] || { text: (getSourceTypeLabel(type) || '?').slice(0, 2).toUpperCase(), color: '#4b5563' }
-  }
-
-  const getUpdateFreqLabel = (freq) => {
-    const labels = {
-      '15min': '每15分钟',
-      '1hour': '每小时',
-      '3hour': '每3小时',
-      '6hour': '每6小时',
-      '12hour': '每12小时',
-      daily: '每天'
-    }
-    return labels[freq] || freq
-  }
-
-  const formatTime = (time) => {
-    if (!time) {
-      return '从未更新'
-    }
-    return new Date(time).toLocaleString('zh-CN')
-  }
-
-  // 将更新频率转换为毫秒
-  const getUpdateFreqMs = (updateFreq) => {
-    const freqMap = {
-      '15min': 15 * 60 * 1000,
-      '1hour': 60 * 60 * 1000,
-      '3hour': 3 * 60 * 60 * 1000,
-      '6hour': 6 * 60 * 60 * 1000,
-      '12hour': 12 * 60 * 60 * 1000,
-      'daily': 24 * 60 * 60 * 1000
-    }
-    return freqMap[updateFreq] || 15 * 60 * 1000 // 默认15分钟
   }
 
   // 注意：自动采集定时器已移至全局管理（useAutoCollection.js）
@@ -905,501 +812,6 @@ export function useDataSource() {
     }
   }
 
-  // ===== BUFF Token 获取相关函数 =====
-  const startBuffTokenCollection = async (isEdit = false) => {
-    try {
-      buffTokenLoading.value = true
-      buffTokenStatus.value = 'waiting'
-      
-      const url = apiUrls.getAppTokenStartBuff()
-      const response = await axios.post(url)
-      
-      if (response.data.code === 200) {
-        // 保存代理地址
-        if (response.data.data && response.data.data.proxy_address) {
-          proxyAddress.value = response.data.data.proxy_address
-        }
-        ElMessage.success('BUFF 代理服务器已启动，请在手机上配置代理')
-        if (proxyAddress.value) {
-          ElMessage.info({
-            message: `代理地址: ${proxyAddress.value}`,
-            duration: 5000
-          })
-        }
-        
-        // 开始轮询获取数据
-        startBuffTokenPolling(isEdit)
-      } else {
-        ElMessage.error(response.data.msg || '启动BUFF代理失败')
-        buffTokenLoading.value = false
-        buffTokenStatus.value = 'failed'
-      }
-    } catch (error) {
-      ElMessage.error('启动BUFF代理失败: ' + (error.message || '网络错误'))
-      buffTokenLoading.value = false
-      buffTokenStatus.value = 'failed'
-    }
-  }
-
-  const startBuffTokenPolling = (isEdit = false) => {
-    // 清除旧的定时器
-    if (tokenCheckTimer.value) {
-      clearInterval(tokenCheckTimer.value)
-    }
-    
-    // 每3秒检查一次数据是否收集完成
-    tokenCheckTimer.value = setInterval(async () => {
-      try {
-        const url = apiUrls.getAppTokenGetBuffData()
-        const response = await axios.get(url)
-
-        if (response.data.code === 200) {
-          // 数据收集完成
-          const data = response.data.data
-          
-          // 填充表单
-          if (isEdit) {
-            editForm.value.buffAppVersion = data.app_version || editForm.value.buffAppVersion
-            editForm.value.buffAppVersionCode = data.app_version_code || editForm.value.buffAppVersionCode
-            editForm.value.buffBrand = data.brand || editForm.value.buffBrand
-            editForm.value.buffBuildFingerprint = data.build_fingerprint || editForm.value.buffBuildFingerprint
-            editForm.value.buffChannel = data.channel || editForm.value.buffChannel
-            editForm.value.buffDeviceId = data.device_id || editForm.value.buffDeviceId
-            editForm.value.buffDeviceIdWeak = data.device_id_weak || editForm.value.buffDeviceIdWeak
-            editForm.value.buffManufacturer = data.manufacturer || editForm.value.buffManufacturer
-            editForm.value.buffModel = data.model || editForm.value.buffModel
-            editForm.value.buffNetwork = data.network || editForm.value.buffNetwork
-            editForm.value.buffProduct = data.product || editForm.value.buffProduct
-            editForm.value.buffResolution = data.resolution || editForm.value.buffResolution
-            editForm.value.buffRom = data.rom || editForm.value.buffRom
-            editForm.value.buffRomId = data.rom_id || editForm.value.buffRomId
-            editForm.value.buffScreenDensity = data.screen_density || editForm.value.buffScreenDensity
-            editForm.value.buffScreenSize = data.screen_size || editForm.value.buffScreenSize
-            editForm.value.buffSeed = data.seed || editForm.value.buffSeed
-            editForm.value.buffSystemType = data.system_type || editForm.value.buffSystemType
-            editForm.value.buffSystemVersion = data.system_version || editForm.value.buffSystemVersion
-            editForm.value.buffTimestamp = data.timestamp || editForm.value.buffTimestamp
-            editForm.value.buffTimezone = data.timezone || editForm.value.buffTimezone
-            editForm.value.buffTimezoneOffset = data.timezone_offset || editForm.value.buffTimezoneOffset
-            editForm.value.buffTimezoneOffsetDst = data.timezone_offset_dst || editForm.value.buffTimezoneOffsetDst
-            editForm.value.buffUserAgent = data.user_agent || editForm.value.buffUserAgent
-            editForm.value.buffLocale = data.locale || editForm.value.buffLocale
-            editForm.value.buffLocaleSupported = data.locale_supported || editForm.value.buffLocaleSupported
-            editForm.value.buffDevicename = data.devicename || editForm.value.buffDevicename
-            editForm.value.cookie = data.cookie || editForm.value.cookie
-            editForm.value.steamID = data.steamid || editForm.value.steamID
-          } else {
-            inputForm.value.buffAppVersion = data.app_version || inputForm.value.buffAppVersion
-            inputForm.value.buffAppVersionCode = data.app_version_code || inputForm.value.buffAppVersionCode
-            inputForm.value.buffBrand = data.brand || inputForm.value.buffBrand
-            inputForm.value.buffBuildFingerprint = data.build_fingerprint || inputForm.value.buffBuildFingerprint
-            inputForm.value.buffChannel = data.channel || inputForm.value.buffChannel
-            inputForm.value.buffDeviceId = data.device_id || inputForm.value.buffDeviceId
-            inputForm.value.buffDeviceIdWeak = data.device_id_weak || inputForm.value.buffDeviceIdWeak
-            inputForm.value.buffManufacturer = data.manufacturer || inputForm.value.buffManufacturer
-            inputForm.value.buffModel = data.model || inputForm.value.buffModel
-            inputForm.value.buffNetwork = data.network || inputForm.value.buffNetwork
-            inputForm.value.buffProduct = data.product || inputForm.value.buffProduct
-            inputForm.value.buffResolution = data.resolution || inputForm.value.buffResolution
-            inputForm.value.buffRom = data.rom || inputForm.value.buffRom
-            inputForm.value.buffRomId = data.rom_id || inputForm.value.buffRomId
-            inputForm.value.buffScreenDensity = data.screen_density || inputForm.value.buffScreenDensity
-            inputForm.value.buffScreenSize = data.screen_size || inputForm.value.buffScreenSize
-            inputForm.value.buffSeed = data.seed || inputForm.value.buffSeed
-            inputForm.value.buffSystemType = data.system_type || inputForm.value.buffSystemType
-            inputForm.value.buffSystemVersion = data.system_version || inputForm.value.buffSystemVersion
-            inputForm.value.buffTimestamp = data.timestamp || inputForm.value.buffTimestamp
-            inputForm.value.buffTimezone = data.timezone || inputForm.value.buffTimezone
-            inputForm.value.buffTimezoneOffset = data.timezone_offset || inputForm.value.buffTimezoneOffset
-            inputForm.value.buffTimezoneOffsetDst = data.timezone_offset_dst || inputForm.value.buffTimezoneOffsetDst
-            inputForm.value.buffUserAgent = data.user_agent || inputForm.value.buffUserAgent
-            inputForm.value.buffLocale = data.locale || inputForm.value.buffLocale
-            inputForm.value.buffLocaleSupported = data.locale_supported || inputForm.value.buffLocaleSupported
-            inputForm.value.buffDevicename = data.devicename || inputForm.value.buffDevicename
-            inputForm.value.cookie = data.cookie || inputForm.value.cookie
-            inputForm.value.steamID = data.steamid || inputForm.value.steamID
-          }
-          
-          ElMessage.success('BUFF Token 获取成功!')
-          buffTokenStatus.value = 'success'
-          buffTokenLoading.value = false
-          
-          // 停止轮询
-          if (tokenCheckTimer.value) {
-            clearInterval(tokenCheckTimer.value)
-            tokenCheckTimer.value = null
-          }
-          
-          // 自动保存后回调关闭代理服务器
-          ElMessage.info('正在自动保存数据源配置...')
-          setTimeout(async () => {
-            if (isEdit) {
-              await handleEditSubmit()
-            } else {
-              await handleSubmit()
-            }
-            await stopBuffTokenCollection()
-          }, 1000)
-        } else if (response.data.code === 202) {
-          // 数据正在收集中
-        }
-      } catch (error) {
-        // 获取BUFF数据失败时仅在界面上提示或静默处理
-      }
-    }, 3000)
-  }
-
-  const stopBuffTokenCollection = async () => {
-    try {
-      const url = apiUrls.getAppTokenStopBuff()
-      await axios.post(url)
-    } catch (error) {
-      // 停止BUFF代理失败时静默处理
-    }
-  }
-
-  // ===== 悠悠有品 Token 获取相关函数 =====
-  const startYyypTokenCollection = async (isEdit = false) => {
-    try {
-      yyypTokenLoading.value = true
-      yyypTokenStatus.value = 'waiting'
-
-      // 启动前先清除服务端上一个账号残留的缓存数据，避免多账号更新时读到旧账号数据
-      try {
-        await axios.post(apiUrls.getAppTokenClearYyypData())
-      } catch (clearError) {
-        console.warn('清除悠悠有品缓存失败（忽略，继续启动）:', clearError)
-      }
-
-      const url = apiUrls.getAppTokenStartYyyp()
-      const response = await axios.post(url)
-      
-      if (response.data.code === 200) {
-        // 保存代理地址
-        if (response.data.data && response.data.data.proxy_address) {
-          proxyAddress.value = response.data.data.proxy_address
-        }
-        ElMessage.success('悠悠有品代理服务器已启动，请在手机上配置代理')
-        if (proxyAddress.value) {
-          ElMessage.info({
-            message: `代理地址: ${proxyAddress.value}`,
-            duration: 5000
-          })
-        }
-        
-        // 开始轮询获取数据
-        startYyypTokenPolling(isEdit)
-      } else {
-        ElMessage.error(response.data.msg || '启动悠悠有品代理失败')
-        yyypTokenLoading.value = false
-        yyypTokenStatus.value = 'failed'
-      }
-    } catch (error) {
-      console.error('启动悠悠有品代理失败:', error)
-      ElMessage.error('启动悠悠有品代理失败: ' + (error.message || '网络错误'))
-      yyypTokenLoading.value = false
-      yyypTokenStatus.value = 'failed'
-    }
-  }
-
-  const startYyypTokenPolling = (isEdit = false) => {
-    // 清除旧的定时器
-    if (tokenCheckTimer.value) {
-      clearInterval(tokenCheckTimer.value)
-    }
-    
-    // 每3秒检查一次数据是否收集完成
-    tokenCheckTimer.value = setInterval(async () => {
-      try {
-        const url = apiUrls.getAppTokenGetYyypData()
-        const response = await axios.get(url)
-        
-        if (response.data.code === 200) {
-          // 数据收集完成
-          const data = response.data.data
-          
-          // 填充表单
-          if (isEdit) {
-            editForm.value.sessionid = data.Sessionid
-            editForm.value.token = data.authorization
-            editForm.value.deviceName = `${data.device_manu} ${data.device_model}`
-            editForm.value.appVersion = data.app_version
-            editForm.value.appType = data.apptype
-            editForm.value.userId = data.userId
-            editForm.value.steamId = data.steamId
-            // 新增字段
-            editForm.value.devicetoken = data.devicetoken
-            editForm.value.deviceid = data.deviceid
-            editForm.value.deviceuk = data.deviceuk
-            editForm.value.uk = data.uk
-            editForm.value.sk = data.sk
-            editForm.value.deviceInfo = data.device_info
-          } else {
-            inputForm.value.sessionid = data.Sessionid
-            inputForm.value.token = data.authorization
-            inputForm.value.deviceName = `${data.device_manu} ${data.device_model}`
-            inputForm.value.appVersion = data.app_version
-            inputForm.value.appType = data.apptype
-            inputForm.value.userId = data.userId
-            inputForm.value.steamId = data.steamId
-            // 新增字段
-            inputForm.value.devicetoken = data.devicetoken
-            inputForm.value.deviceid = data.deviceid
-            inputForm.value.deviceuk = data.deviceuk
-            inputForm.value.uk = data.uk
-            inputForm.value.sk = data.sk
-            inputForm.value.deviceInfo = data.device_info
-          }
-          
-          ElMessage.success('悠悠有品 Token 获取成功!')
-          yyypTokenStatus.value = 'success'
-          yyypTokenLoading.value = false
-          
-          // 停止轮询
-          if (tokenCheckTimer.value) {
-            clearInterval(tokenCheckTimer.value)
-            tokenCheckTimer.value = null
-          }
-          
-          // 自动保存后回调关闭代理服务器
-          ElMessage.info('正在自动保存数据源配置...')
-          setTimeout(async () => {
-            if (isEdit) {
-              await handleEditSubmit()
-            } else {
-              await handleSubmit()
-            }
-            await stopYyypTokenCollection()
-          }, 1000)
-        } else if (response.data.code === 202) {
-          // 数据正在收集中
-        }
-      } catch (error) {
-        console.error('获取悠悠有品数据失败:', error)
-      }
-    }, 3000)
-  }
-
-  const stopYyypTokenCollection = async () => {
-    try {
-      const url = apiUrls.getAppTokenStopYyyp()
-      await axios.post(url)
-    } catch (error) {
-      console.error('停止悠悠有品代理失败:', error)
-    }
-  }
-
-  // 完美世界APP令牌获取相关函数
-  const startPerfectWorldTokenCollection = async (isEdit) => {
-    try {
-      perfectWorldTokenLoading.value = true
-      perfectWorldTokenStatus.value = ''
-      
-      const url = apiUrls.getAppTokenStartPerfectWorld()
-      const response = await axios.post(url)
-      
-      if (response.data.code === 200) {
-        // 保存代理地址
-        if (response.data.data && response.data.data.proxy_address) {
-          proxyAddress.value = response.data.data.proxy_address
-        }
-        perfectWorldTokenStatus.value = 'waiting'
-        ElMessage.success('完美世界APP代理已启动,请在手机上配置代理并登录APP')
-        if (proxyAddress.value) {
-          ElMessage.info({
-            message: `代理地址: ${proxyAddress.value}`,
-            duration: 5000
-          })
-        }
-        // 开始轮询检查是否获取到数据
-        startPerfectWorldTokenPolling(isEdit)
-      } else {
-        ElMessage.error(response.data.msg || '启动完美世界APP代理失败')
-        perfectWorldTokenLoading.value = false
-      }
-    } catch (error) {
-      console.error('启动完美世界APP代理失败:', error)
-      ElMessage.error('启动完美世界APP代理失败')
-      perfectWorldTokenLoading.value = false
-    }
-  }
-
-  const startPerfectWorldTokenPolling = (isEdit) => {
-    tokenCheckTimer.value = setInterval(async () => {
-      try {
-        const url = apiUrls.getAppTokenGetPerfectWorldData()
-        const response = await axios.get(url)
-        
-        if (response.data.code === 200 && response.data.data) {
-          // 获取到数据,停止轮询
-          clearInterval(tokenCheckTimer.value)
-          perfectWorldTokenLoading.value = false
-          perfectWorldTokenStatus.value = 'success'
-          ElMessage.success('完美世界APP令牌获取成功!')
-          
-          // 填充表单
-          const data = response.data.data
-          if (isEdit) {
-            editForm.value.platform = data.platform || editForm.value.platform
-            editForm.value.device = data.device || editForm.value.device
-            editForm.value.appversion = data.appVersion || editForm.value.appversion
-            editForm.value.pwToken = data.token || editForm.value.pwToken
-            editForm.value.gameType = data.gameTypeStr || editForm.value.gameType
-            editForm.value.tdSign = data.tdSign || editForm.value.tdSign
-            editForm.value.pwSteamID = data.steamId || editForm.value.pwSteamID
-          } else {
-            inputForm.value.platform = data.platform || inputForm.value.platform
-            inputForm.value.device = data.device || inputForm.value.device
-            inputForm.value.appversion = data.appVersion || inputForm.value.appversion
-            inputForm.value.pwToken = data.token || inputForm.value.pwToken
-            inputForm.value.gameType = data.gameTypeStr || inputForm.value.gameType
-            inputForm.value.tdSign = data.tdSign || inputForm.value.tdSign
-            inputForm.value.pwSteamID = data.steamId || inputForm.value.pwSteamID
-          }
-          
-          // 自动保存后回调关闭代理服务器
-          ElMessage.info('正在自动保存数据源配置...')
-          setTimeout(async () => {
-            if (isEdit) {
-              await handleEditSubmit()
-            } else {
-              await handleSubmit()
-            }
-            await stopPerfectWorldTokenCollection()
-          }, 1000)
-        } else if (response.data.code === 202) {
-          // 数据正在收集中
-        }
-      } catch (error) {
-        console.error('获取完美世界APP数据失败:', error)
-      }
-    }, 3000)
-  }
-
-  const stopPerfectWorldTokenCollection = async () => {
-    try {
-      const url = apiUrls.getAppTokenStopPerfectWorld()
-      await axios.post(url)
-    } catch (error) {
-      console.error('停止完美世界APP代理失败:', error)
-    }
-  }
-
-  // ===== CsFloat Token 获取相关函数 =====
-  const startCsfloatTokenCollection = async (isEdit = false) => {
-    try {
-      csfloatTokenLoading.value = true
-      csfloatTokenStatus.value = 'waiting'
-      
-      const url = apiUrls.getAppTokenStartCsfloat()
-      const response = await axios.post(url)
-      
-      if (response.data.code === 200) {
-        // 保存代理地址
-        if (response.data.data && response.data.data.proxy_address) {
-          proxyAddress.value = response.data.data.proxy_address
-        }
-        ElMessage.success('CsFloat 代理服务器已启动，请在浏览器中配置代理')
-        if (proxyAddress.value) {
-          ElMessage.info({
-            message: `代理地址: ${proxyAddress.value}`,
-            duration: 5000
-          })
-        }
-        
-        // 开始轮询获取数据
-        startCsfloatTokenPolling(isEdit)
-      } else {
-        ElMessage.error(response.data.msg || '启动CsFloat代理失败')
-        csfloatTokenLoading.value = false
-        csfloatTokenStatus.value = 'failed'
-      }
-    } catch (error) {
-      console.error('启动CsFloat代理失败:', error)
-      ElMessage.error('启动CsFloat代理失败: ' + (error.message || '网络错误'))
-      csfloatTokenLoading.value = false
-      csfloatTokenStatus.value = 'failed'
-    }
-  }
-
-  const startCsfloatTokenPolling = (isEdit = false) => {
-    // 清除旧的定时器
-    if (tokenCheckTimer.value) {
-      clearInterval(tokenCheckTimer.value)
-    }
-    
-    // 每3秒检查一次数据是否收集完成
-    tokenCheckTimer.value = setInterval(async () => {
-      try {
-        const url = apiUrls.getAppTokenGetCsfloatData()
-        const response = await axios.get(url)
-        
-        
-        if (response.data.code === 200) {
-          // 数据收集完成
-          const data = response.data.data
-          
-          // 填充表单
-          if (isEdit) {
-            editForm.value.csfloatUserAgent = data['User-Agent'] || editForm.value.csfloatUserAgent
-            editForm.value.csfloatReferer = data['Referer'] || editForm.value.csfloatReferer
-            editForm.value.csfloatAccept = data['Accept'] || editForm.value.csfloatAccept
-            editForm.value.csfloatXAppVersion = data['X-App-Version'] || editForm.value.csfloatXAppVersion
-            editForm.value.csfloatHost = data['Host'] || editForm.value.csfloatHost
-            editForm.value.csfloatConnection = data['Connection'] || editForm.value.csfloatConnection
-            editForm.value.csfloatAcceptEncoding = data['Accept-Encoding'] || editForm.value.csfloatAcceptEncoding
-            editForm.value.csfloatCookie = data['Cookie'] || editForm.value.csfloatCookie
-            editForm.value.csfloatSteamID = data['steamID'] || editForm.value.csfloatSteamID
-          } else {
-            inputForm.value.csfloatUserAgent = data['User-Agent'] || inputForm.value.csfloatUserAgent
-            inputForm.value.csfloatReferer = data['Referer'] || inputForm.value.csfloatReferer
-            inputForm.value.csfloatAccept = data['Accept'] || inputForm.value.csfloatAccept
-            inputForm.value.csfloatXAppVersion = data['X-App-Version'] || inputForm.value.csfloatXAppVersion
-            inputForm.value.csfloatHost = data['Host'] || inputForm.value.csfloatHost
-            inputForm.value.csfloatConnection = data['Connection'] || inputForm.value.csfloatConnection
-            inputForm.value.csfloatAcceptEncoding = data['Accept-Encoding'] || inputForm.value.csfloatAcceptEncoding
-            inputForm.value.csfloatCookie = data['Cookie'] || inputForm.value.csfloatCookie
-            inputForm.value.csfloatSteamID = data['steamID'] || inputForm.value.csfloatSteamID
-          }
-          
-          ElMessage.success('CsFloat Token 获取成功!')
-          csfloatTokenStatus.value = 'success'
-          csfloatTokenLoading.value = false
-          
-          // 停止轮询
-          if (tokenCheckTimer.value) {
-            clearInterval(tokenCheckTimer.value)
-            tokenCheckTimer.value = null
-          }
-          
-          // 自动保存后回调关闭代理服务器
-          ElMessage.info('正在自动保存数据源配置...')
-          setTimeout(async () => {
-            if (isEdit) {
-              await handleEditSubmit()
-            } else {
-              await handleSubmit()
-            }
-            await stopCsfloatTokenCollection()
-          }, 1000)
-        } else if (response.data.code === 202) {
-          // 数据正在收集中
-        }
-      } catch (error) {
-        console.error('获取CsFloat数据失败:', error)
-      }
-    }, 3000)
-  }
-
-  const stopCsfloatTokenCollection = async () => {
-    try {
-      const url = apiUrls.getAppTokenStopCsfloat()
-      await axios.post(url)
-    } catch (error) {
-      console.error('停止CsFloat代理失败:', error)
-    }
-  }
-
   const resetForm = () => {
     inputForm.value = {
       name: '',
@@ -1491,78 +903,6 @@ export function useDataSource() {
     editingSourceId.value = null
   }
 
-  const testConnection = async () => {
-    if (!inputForm.value.apiUrl) {
-      ElMessage.error('请输入API地址')
-      return
-    }
-
-    testing.value = true
-    try {
-      const response = await axios.post(apiUrls.dataSourceTest(), {
-        type: inputForm.value.type,
-        apiUrl: inputForm.value.apiUrl,
-        apiKey: inputForm.value.apiKey
-      })
-
-      const result = response.data
-      
-      if (result.success) {
-        ElMessage.success('连接测试成功')
-      } else {
-        ElMessage.error(result.message || '连接测试失败')
-      }
-    } catch (error) {
-      console.error('连接测试失败:', error)
-      let errorMessage = '连接测试失败'
-      
-      if (error.response) {
-        errorMessage = error.response.data?.message || `测试失败 (${error.response.status})`
-      } else if (error.request) {
-        errorMessage = '无法连接到API服务器'
-      } else {
-        errorMessage = error.message || '测试失败'
-      }
-      
-      ElMessage.error(errorMessage)
-    } finally {
-      testing.value = false
-    }
-  }
-
-  const testSourceConnection = async (source) => {
-    ElMessage.info(`正在测试 ${source.dataName} 连接...`)
-    
-    try {
-      const response = await axios.post(apiUrls.dataSourceTest(), {
-        type: source.type,
-        apiUrl: source.apiUrl,
-        apiKey: '' // 不发送实际的API密钥
-      })
-
-      const result = response.data
-      
-      if (result.success) {
-        ElMessage.success(`${source.dataName} 连接正常`)
-      } else {
-        ElMessage.error(`${source.dataName} 连接失败: ${result.message}`)
-      }
-    } catch (error) {
-      console.error('测试数据源连接失败:', error)
-      let errorMessage = `${source.dataName} 连接测试失败`
-      
-      if (error.response) {
-        errorMessage = error.response.data?.message || `测试失败 (${error.response.status})`
-      } else if (error.request) {
-        errorMessage = '无法连接到API服务器'
-      } else {
-        errorMessage = error.message || '测试失败'
-      }
-      
-      ElMessage.error(errorMessage)
-    }
-  }
-
   // 悠悠有品专用爬虫采集函数
   const startYoupinSpiderCollection = async (source) => {
     if (!source.enabled) {
@@ -1591,7 +931,9 @@ export function useDataSource() {
       const response = await axios.post(apiUrls.youpinSyncNewData(), spiderData)
 
       // 后端成功返回 200 状态码和 "获取完成" 消息
-      if (response.status === 200) {
+      if (response.data?.success === false) {
+        ElMessage.error(response.data.message || '悠悠有品爬虫采集失败')
+      } else if (response.status === 200) {
         ElMessage.success(`${source.dataName} 悠悠有品爬虫采集完成！`)
         
         // 更新数据源的最后更新时间
@@ -1651,7 +993,9 @@ export function useDataSource() {
       const response = await axios.post(apiUrls.buffSyncNewData(), spiderData)
 
       // 后端成功返回 200 状态码和 "获取完成" 消息
-      if (response.status === 200) {
+      if (response.data?.success === false) {
+        ElMessage.error(response.data.message || 'BUFF爬虫采集失败')
+      } else if (response.status === 200) {
         ElMessage.success(`${source.dataName} BUFF爬虫采集完成！`)
         
         // 更新数据源的最后更新时间
@@ -1921,7 +1265,9 @@ export function useDataSource() {
       const response = await axios.post(apiUrls.steamSyncNewData(), spiderData)
 
       // 后端成功返回 200 状态码
-      if (response.status === 200) {
+      if (response.data?.success === false) {
+        ElMessage.error(response.data.message || 'Steam增量采集失败')
+      } else if (response.status === 200) {
         const message = response.data?.message || 'Steam增量采集完成'
         ElMessage.success(`${source.dataName} - ${message}`)
         
@@ -2049,54 +1395,23 @@ export function useDataSource() {
     }
   }
 
-  const toggleSource = async (source) => {
-    try {
-      const response = await axios.put(apiUrls.dataSourceToggle(source.dataID), {
-        enabled: source.enabled
-      })
-
-      const result = response.data
-      
-      if (result.success) {
-        ElMessage.success(`${source.dataName} ${source.enabled ? '已启用' : '已禁用'}`)
-      } else {
-        ElMessage.error(result.message || '状态更新失败')
-        source.enabled = !source.enabled
-      }
-    } catch (error) {
-      console.error('状态更新失败:', error)
-      let errorMessage = '状态更新失败'
-      
-      if (error.response) {
-        errorMessage = error.response.data?.message || `更新失败 (${error.response.status})`
-      } else if (error.request) {
-        errorMessage = '无法连接到API服务器'
-      } else {
-        errorMessage = error.message || '状态更新失败'
-      }
-      
-      ElMessage.error(errorMessage)
-      // 恢复原状态
-      source.enabled = !source.enabled
-    }
-  }
-
   const toggleEditSourceStatus = async (enabled) => {
-    if (!editingSourceId.value) return
+    const sourceId = editingSourceId.value
+    if (!sourceId) return
     try {
-      const response = await axios.put(apiUrls.dataSourceToggle(editingSourceId.value), {
+      const response = await axios.put(apiUrls.dataSourceToggle(sourceId), {
         enabled: !!enabled
       })
       const result = response.data
       if (result.success) {
-        const current = dataSources.value.find(item => item.dataID === editingSourceId.value)
+        const current = dataSources.value.find(item => item.dataID === sourceId)
         if (current) {
           current.enabled = !!enabled
         }
         ElMessage.success(`数据源已${enabled ? '启用' : '禁用'}`)
       } else {
         ElMessage.error(result.message || '状态更新失败')
-        editForm.value.enabled = !enabled
+        if (editingSourceId.value === sourceId) editForm.value.enabled = !enabled
       }
     } catch (error) {
       let errorMessage = '状态更新失败'
@@ -2108,9 +1423,102 @@ export function useDataSource() {
         errorMessage = error.message || '状态更新失败'
       }
       ElMessage.error(errorMessage)
-      editForm.value.enabled = !enabled
+      if (editingSourceId.value === sourceId) editForm.value.enabled = !enabled
     }
   }
+
+  // 编辑表单的空白值
+  const createEmptyEditForm = () => ({
+    name: '',
+    type: '',
+    apiUrl: '',
+    apiKey: '',
+    enabled: true,
+    // 悠悠有品特有字段
+    phone: '',
+    sessionid: '',
+    token: '',
+    deviceName: '',
+    appVersion: '',
+    sleepTime: 6000,
+    appType: '',
+    userId: '',
+    steamId: '',
+    devicetoken: '',
+    deviceid: '',
+    deviceuk: '',
+    uk: '',
+    sk: '',
+    deviceInfo: '',
+    // 悠悠有品短信登录字段
+    yyypLoginMethod: 'sms',
+    yyypSessionId: '',
+    yyypDeviceId: '',
+    yyypPhone: '',
+    yyypSmsCode: '',
+    // BUFF特有字段
+    cookie: '',
+    systemVersion: '',
+    systemType: '',
+    steamID: '',
+    steamName: '', // Steam昵称（登录时获取）
+    // Steam特有字段
+    cookies: '',
+    steamCookieMethod: 'qrcode',
+    steamUsername: '',
+    steamPassword: '',
+    steamTwofactorCode: '',
+    steamLoginMethod: 'password',
+    steamQRSessionId: '',
+    // 完美世界APP特有字段
+    appversion: '',
+    device: '',
+    gameType: '',
+    platform: '',
+    pwToken: '',
+    tdSign: '',
+    pwSteamID: '',
+    // CsFloat特有字段
+    csfloatUserAgent: '',
+    csfloatReferer: '',
+    csfloatAccept: '',
+    csfloatXAppVersion: '',
+    csfloatHost: '',
+    csfloatConnection: '',
+    csfloatAcceptEncoding: '',
+    csfloatCookie: '',
+    csfloatSteamID: '',
+    // C5 GAME 特有字段
+    c5gameAccessToken: '',
+    c5gameDeviceId: '',
+    c5gameDeviceModel: '',
+    c5gameDeviceOs: '',
+    c5gameUserAgent: '',
+    c5gameAppVersionCode: '',
+    c5gameAppChannel: '',
+    c5gameSource: '',
+    c5gameSign: '',
+    c5gameRdi: '',
+    c5gameAcceptLanguage: '',
+    c5gameXUa: '',
+    c5gameStartReqTime: '',
+    c5gameContentType: '',
+    c5gameAcceptEncoding: '',
+    c5gameAutoLogin: false,
+    c5gameAutoLoginUsername: '',
+    c5gameAutoLoginPassword: '',
+    // IGXE 特有字段
+    igxeToken: '',
+    igxeVersions: '',
+    igxeServerVersion: '',
+    igxeClientType: '',
+    igxeChannel: '',
+    igxeTheme: '',
+    igxeDeviceInfo: '',
+    igxeUserAgent: '',
+    // CSQAQ特有字段
+    csqaqApiToken: ''
+  })
 
   const editSource = (source) => {
     // 记录当前编辑的数据源ID
@@ -2122,6 +1530,8 @@ export function useDataSource() {
     // 填充编辑表单，显示所有现有配置
     const config = source.config || {}
     
+    // 先清空，避免残留上一个数据源的内容
+    editForm.value = createEmptyEditForm()
 
     // 基础信息
     editForm.value.name = source.dataName
@@ -2302,153 +1712,27 @@ export function useDataSource() {
     editDialogVisible.value = true
   }
 
+  // 停止各平台表单的抓包代理（同步取出当前表单的 cleanup，避免等待期间误停新打开弹窗的代理）
+  const cleanupTokenForms = () => Promise.all(
+    [youpinFormRef, buffFormRef, perfectWorldFormRef, csfloatFormRef, c5gameFormRef, igxeFormRef]
+      .map(formRef => formRef.value?.cleanup?.())
+  )
+
   const handleEditDialogClose = async () => {
-    // 调用表单组件的cleanup方法停止SSL代理
-    if (youpinFormRef.value?.cleanup) {
-      await youpinFormRef.value.cleanup()
-    }
-    if (buffFormRef.value?.cleanup) {
-      await buffFormRef.value.cleanup()
-    }
-    if (perfectWorldFormRef.value?.cleanup) {
-      await perfectWorldFormRef.value.cleanup()
-    }
-    if (csfloatFormRef.value?.cleanup) {
-      await csfloatFormRef.value.cleanup()
-    }
-    if (c5gameFormRef.value?.cleanup) {
-      await c5gameFormRef.value.cleanup()
-    }
-    if (igxeFormRef.value?.cleanup) {
-      await igxeFormRef.value.cleanup()
-    }
-
-    // 清除 Token 获取定时器
-    if (tokenCheckTimer.value) {
-      clearInterval(tokenCheckTimer.value)
-      tokenCheckTimer.value = null
-    }
-
-    // 重置 Token 获取状态
-    buffTokenStatus.value = ''
-    yyypTokenStatus.value = ''
-    perfectWorldTokenStatus.value = ''
-    csfloatTokenStatus.value = ''
-    buffTokenLoading.value = false
-    yyypTokenLoading.value = false
-    perfectWorldTokenLoading.value = false
-    csfloatTokenLoading.value = false
-
     // 展开列表
     isListCollapsed.value = false
+
+    await cleanupTokenForms()
 
     // 关闭编辑弹窗时同步最新状态，确保主页面列表与弹窗操作一致
     await loadDataSources()
 
+    // 等待期间又打开了另一个数据源：不能清掉它的表单和 ID
+    if (editDialogVisible.value) return
+
     // 对话框关闭时清理状态
     editingSourceId.value = null
-    editForm.value = {
-      name: '',
-      type: '',
-      apiUrl: '',
-      apiKey: '',
-      enabled: true,
-      // 悠悠有品特有字段
-      phone: '',
-      sessionid: '',
-      token: '',
-      deviceName: '',
-      appVersion: '',
-      sleepTime: 6000,
-      appType: '',
-      userId: '',
-      steamId: '',
-      devicetoken: '',
-      deviceid: '',
-      deviceuk: '',
-      uk: '',
-      sk: '',
-      deviceInfo: '',
-      // 悠悠有品短信登录字段
-      yyypLoginMethod: 'sms',
-      yyypSessionId: '',
-      yyypDeviceId: '',
-      yyypPhone: '',
-      yyypSmsCode: '',
-      // BUFF特有字段
-      cookie: '',
-      systemVersion: '',
-      systemType: '',
-      steamID: '',
-      steamName: '', // Steam昵称（登录时获取）
-      // Steam特有字段
-      cookies: '',
-      steamCookieMethod: 'qrcode',
-      steamUsername: '',
-      steamPassword: '',
-      steamTwofactorCode: '',
-      steamLoginMethod: 'password',
-      steamQRSessionId: '',
-      // 完美世界APP特有字段
-      appversion: '',
-      device: '',
-      gameType: '',
-      platform: '',
-      pwToken: '',
-      tdSign: '',
-      pwSteamID: '',
-      // CsFloat特有字段
-      csfloatUserAgent: '',
-      csfloatReferer: '',
-      csfloatAccept: '',
-      csfloatXAppVersion: '',
-      csfloatHost: '',
-      csfloatConnection: '',
-      csfloatAcceptEncoding: '',
-      csfloatCookie: '',
-      csfloatSteamID: '',
-      // C5 GAME 特有字段
-      c5gameAccessToken: '',
-      c5gameDeviceId: '',
-      c5gameDeviceModel: '',
-      c5gameDeviceOs: '',
-      c5gameUserAgent: '',
-      c5gameAppVersionCode: '',
-      c5gameAppChannel: '',
-      c5gameSource: '',
-      c5gameSign: '',
-      c5gameRdi: '',
-      c5gameAcceptLanguage: '',
-      c5gameXUa: '',
-      c5gameStartReqTime: '',
-      c5gameContentType: '',
-      c5gameAcceptEncoding: '',
-      c5gameAutoLogin: false,
-      c5gameAutoLoginUsername: '',
-      c5gameAutoLoginPassword: '',
-      // IGXE 特有字段
-      igxeToken: '',
-      igxeVersions: '',
-      igxeServerVersion: '',
-      igxeClientType: '',
-      igxeChannel: '',
-      igxeTheme: '',
-      igxeDeviceInfo: '',
-      igxeUserAgent: '',
-      // CSQAQ特有字段
-      csqaqApiToken: ''
-    }
-    
-    // 清理短信登录相关状态
-    if (editSmsCodeTimer.value) {
-      clearInterval(editSmsCodeTimer.value)
-      editSmsCodeTimer.value = null
-    }
-    editSmsCodeCountdown.value = 0
-    editYyypSmsLoginLoading.value = false
-    editSendingSmsCode.value = false
-    editGeneratingSessionId.value = false
-    editGeneratingDeviceId.value = false
+    editForm.value = createEmptyEditForm()
   }
 
   // 打开添加数据源对话框
@@ -2494,52 +1778,10 @@ export function useDataSource() {
 
   // 关闭添加数据源对话框
   const handleAddDialogClose = async () => {
-    // 调用表单组件的cleanup方法停止SSL代理
-    if (youpinFormRef.value?.cleanup) {
-      await youpinFormRef.value.cleanup()
-    }
-    if (buffFormRef.value?.cleanup) {
-      await buffFormRef.value.cleanup()
-    }
-    if (perfectWorldFormRef.value?.cleanup) {
-      await perfectWorldFormRef.value.cleanup()
-    }
-    if (csfloatFormRef.value?.cleanup) {
-      await csfloatFormRef.value.cleanup()
-    }
-    if (c5gameFormRef.value?.cleanup) {
-      await c5gameFormRef.value.cleanup()
-    }
-    if (igxeFormRef.value?.cleanup) {
-      await igxeFormRef.value.cleanup()
-    }
+    await cleanupTokenForms()
 
-    // 清除二维码轮询定时器
-    if (steamQRCheckTimer.value) {
-      clearInterval(steamQRCheckTimer.value)
-      steamQRCheckTimer.value = null
-    }
-
-    // 清除 Token 获取定时器
-    if (tokenCheckTimer.value) {
-      clearInterval(tokenCheckTimer.value)
-      tokenCheckTimer.value = null
-    }
-
-    // 重置二维码相关状态
-    steamQRCode.value = ''
-    steamQRStatus.value = ''
-    steamQRLoading.value = false
-
-    // 重置 Token 获取状态
-    buffTokenStatus.value = ''
-    yyypTokenStatus.value = ''
-    perfectWorldTokenStatus.value = ''
-    csfloatTokenStatus.value = ''
-    buffTokenLoading.value = false
-    yyypTokenLoading.value = false
-    perfectWorldTokenLoading.value = false
-    csfloatTokenLoading.value = false
+    // 等待期间又打开了弹窗：打开时已重置过表单，这里不能再清空（resetForm 会一并清掉 editingSourceId）
+    if (addDialogVisible.value || editDialogVisible.value) return
 
     resetForm() // 关闭时重置表单
   }
@@ -2547,7 +1789,11 @@ export function useDataSource() {
   // 编辑对话框中的悠悠有品"首次数据获取/全部获取"功能
   // limitParams: { limitType: 'all'|'count'|'date', limitCount: number, limitDate: 'YYYY-MM-DD' }
   const handleEditCollectAll = async (limitParams = {}) => {
-    if (!editForm.value.name) {
+    // 采集耗时较长，期间弹窗可能已关闭或切换到别的数据源，先固定当前的 ID 和名称
+    const sourceId = editingSourceId.value
+    const sourceName = editForm.value.name
+
+    if (!sourceName) {
       ElMessage.error('数据源信息不完整')
       return
     }
@@ -2563,7 +1809,7 @@ export function useDataSource() {
       return
     }
 
-    if (collectingSourceIds.value.has(editingSourceId.value)) {
+    if (collectingSourceIds.value.has(sourceId)) {
       ElMessage.info('该数据源正在采集中...')
       return
     }
@@ -2575,9 +1821,9 @@ export function useDataSource() {
     else if (limitType === 'date') limitDesc = `（日期限制: ${limitDate} 之后）`
 
     try {
-      startCollecting(editingSourceId.value)
+      startCollecting(sourceId)
 
-      ElMessage.info(`开始执行悠悠有品首次数据获取: ${editForm.value.name}${limitDesc}`)
+      ElMessage.info(`开始执行悠悠有品首次数据获取: ${sourceName}${limitDesc}`)
 
       const spiderData = {
         steamId: editForm.value.steamId || '',
@@ -2589,14 +1835,16 @@ export function useDataSource() {
 
       const response = await axios.post(apiUrls.youpinSyncHistoryData(), spiderData)
 
-      if (response.status === 200) {
-        ElMessage.success(`${editForm.value.name} 悠悠有品数据获取完成！`)
+      if (response.data?.success === false) {
+        ElMessage.error(response.data.message || '悠悠有品数据获取失败')
+      } else if (response.status === 200) {
+        ElMessage.success(`${sourceName} 悠悠有品数据获取完成！`)
       } else {
         ElMessage.error(`悠悠有品数据获取失败: ${response.data}`)
       }
     } catch (error) {
       console.error('悠悠有品数据获取失败:', error)
-      let errorMessage = `悠悠有品数据获取 ${editForm.value.name} 失败`
+      let errorMessage = `悠悠有品数据获取 ${sourceName} 失败`
 
       if (error.response) {
         errorMessage = error.response.data?.message || `悠悠有品数据获取失败 (${error.response.status})`
@@ -2609,14 +1857,18 @@ export function useDataSource() {
       ElMessage.error(errorMessage)
     } finally {
       // 从采集中的列表移除
-      stopCollecting(editingSourceId.value)
+      stopCollecting(sourceId)
     }
   }
 
   // 编辑对话框中的BUFF"首次数据获取/全部获取"功能
   // limitParams: { limitType: 'all'|'count'|'date', limitCount: number, limitDate: 'YYYY-MM-DD' }
   const handleEditBuffCollectAll = async (limitParams = {}) => {
-    if (!editForm.value.name) {
+    // 采集耗时较长，期间弹窗可能已关闭或切换到别的数据源，先固定当前的 ID 和名称
+    const sourceId = editingSourceId.value
+    const sourceName = editForm.value.name
+
+    if (!sourceName) {
       ElMessage.error('数据源信息不完整')
       return
     }
@@ -2631,7 +1883,7 @@ export function useDataSource() {
       return
     }
 
-    if (collectingSourceIds.value.has(editingSourceId.value)) {
+    if (collectingSourceIds.value.has(sourceId)) {
       ElMessage.info('该数据源正在采集中...')
       return
     }
@@ -2645,14 +1897,14 @@ export function useDataSource() {
         : '（全量）'
 
     try {
-      startCollecting(editingSourceId.value)
+      startCollecting(sourceId)
 
-      ElMessage.info(`开始执行BUFF数据获取 ${limitDesc}: ${editForm.value.name}`)
+      ElMessage.info(`开始执行BUFF数据获取 ${limitDesc}: ${sourceName}`)
 
       const spiderData = {
         steamID: editForm.value.steamID || '',
-        dataID: editingSourceId.value,
-        dataName: editForm.value.name,
+        dataID: sourceId,
+        dataName: sourceName,
         type: editForm.value.type,
         enabled: editForm.value.enabled,
         // 限制参数
@@ -2664,14 +1916,16 @@ export function useDataSource() {
 
       const response = await axios.post(apiUrls.buffSyncHistoryData(), spiderData)
 
-      if (response.status === 200) {
-        ElMessage.success(`${editForm.value.name} BUFF数据获取完成！`)
+      if (response.data?.success === false) {
+        ElMessage.error(response.data.message || 'BUFF数据获取失败')
+      } else if (response.status === 200) {
+        ElMessage.success(`${sourceName} BUFF数据获取完成！`)
       } else {
         ElMessage.error(`BUFF数据获取失败: ${response.data}`)
       }
     } catch (error) {
       console.error('BUFF数据获取失败:', error)
-      let errorMessage = `BUFF数据获取 ${editForm.value.name} 失败`
+      let errorMessage = `BUFF数据获取 ${sourceName} 失败`
 
       if (error.response) {
         errorMessage = error.response.data?.message || `BUFF数据获取失败 (${error.response.status})`
@@ -2683,14 +1937,18 @@ export function useDataSource() {
 
       ElMessage.error(errorMessage)
     } finally {
-      stopCollecting(editingSourceId.value)
+      stopCollecting(sourceId)
     }
   }
 
   // 编辑对话框中的 CsFloat "全部采集" 功能
   // limitParams: { limitType: 'all'|'count'|'date', limitCount: number, limitDate: 'YYYY-MM-DD' }
   const handleEditCsfloatCollectAll = async (limitParams = {}) => {
-    if (!editForm.value.name) {
+    // 采集耗时较长，期间弹窗可能已关闭或切换到别的数据源，先固定当前的 ID 和名称
+    const sourceId = editingSourceId.value
+    const sourceName = editForm.value.name
+
+    if (!sourceName) {
       ElMessage.error('数据源信息不完整')
       return
     }
@@ -2705,7 +1963,7 @@ export function useDataSource() {
       return
     }
 
-    if (collectingSourceIds.value.has(editingSourceId.value)) {
+    if (collectingSourceIds.value.has(sourceId)) {
       ElMessage.info('该数据源正在采集中...')
       return
     }
@@ -2728,9 +1986,9 @@ export function useDataSource() {
     else if (limitType === 'date') limitDesc = `（日期限制: ${limitDate} 之后）`
 
     try {
-      startCollecting(editingSourceId.value)
+      startCollecting(sourceId)
 
-      ElMessage.info(`开始执行CsFloat首次数据获取: ${editForm.value.name}${limitDesc}`)
+      ElMessage.info(`开始执行CsFloat首次数据获取: ${sourceName}${limitDesc}`)
 
       const response = await axios.post(apiUrls.csfloatSyncHistoryData(), {
         steamId,
@@ -2751,7 +2009,7 @@ export function useDataSource() {
       }
     } catch (error) {
       console.error('CsFloat 数据获取失败:', error)
-      let errorMessage = `CsFloat 数据获取 ${editForm.value.name} 失败`
+      let errorMessage = `CsFloat 数据获取 ${sourceName} 失败`
 
       if (error.response) {
         errorMessage =
@@ -2765,14 +2023,18 @@ export function useDataSource() {
 
       ElMessage.error(errorMessage)
     } finally {
-      stopCollecting(editingSourceId.value)
+      stopCollecting(sourceId)
     }
   }
 
   // 编辑对话框中的 C5 GAME「首次数据获取」
   // limitParams: { limitType: 'all'|'count'|'date', limitCount: number, limitDate: 'YYYY-MM-DD' }
   const handleEditC5gameCollectAll = async (limitParams = {}) => {
-    if (!editForm.value.name) {
+    // 采集耗时较长，期间弹窗可能已关闭或切换到别的数据源，先固定当前的 ID 和名称
+    const sourceId = editingSourceId.value
+    const sourceName = editForm.value.name
+
+    if (!sourceName) {
       ElMessage.error('数据源信息不完整')
       return
     }
@@ -2787,7 +2049,7 @@ export function useDataSource() {
       return
     }
 
-    if (collectingSourceIds.value.has(editingSourceId.value)) {
+    if (collectingSourceIds.value.has(sourceId)) {
       ElMessage.info('该数据源正在采集中...')
       return
     }
@@ -2809,9 +2071,9 @@ export function useDataSource() {
     else if (limitType === 'date') limitDesc = `（日期限制: ${limitDate} 之后）`
 
     try {
-      startCollecting(editingSourceId.value)
+      startCollecting(sourceId)
 
-      ElMessage.info(`开始执行 C5 GAME 首次数据获取: ${editForm.value.name}${limitDesc}`)
+      ElMessage.info(`开始执行 C5 GAME 首次数据获取: ${sourceName}${limitDesc}`)
 
       const response = await axios.post(apiUrls.c5gameSyncHistoryData(), {
         steamId,
@@ -2832,7 +2094,7 @@ export function useDataSource() {
       }
     } catch (error) {
       console.error('C5 GAME 数据获取失败:', error)
-      let errorMessage = `C5 GAME 数据获取 ${editForm.value.name} 失败`
+      let errorMessage = `C5 GAME 数据获取 ${sourceName} 失败`
 
       if (error.response) {
         errorMessage =
@@ -2846,14 +2108,18 @@ export function useDataSource() {
 
       ElMessage.error(errorMessage)
     } finally {
-      stopCollecting(editingSourceId.value)
+      stopCollecting(sourceId)
     }
   }
 
   // 编辑对话框中的 IGXE「首次数据获取」
   // limitParams: { limitType: 'all'|'count'|'date', limitCount: number, limitDate: 'YYYY-MM-DD' }
   const handleEditIgxeCollectAll = async (limitParams = {}) => {
-    if (!editForm.value.name) {
+    // 采集耗时较长，期间弹窗可能已关闭或切换到别的数据源，先固定当前的 ID 和名称
+    const sourceId = editingSourceId.value
+    const sourceName = editForm.value.name
+
+    if (!sourceName) {
       ElMessage.error('数据源信息不完整')
       return
     }
@@ -2868,7 +2134,7 @@ export function useDataSource() {
       return
     }
 
-    if (collectingSourceIds.value.has(editingSourceId.value)) {
+    if (collectingSourceIds.value.has(sourceId)) {
       ElMessage.info('该数据源正在采集中...')
       return
     }
@@ -2890,9 +2156,9 @@ export function useDataSource() {
     else if (limitType === 'date') limitDesc = `（日期限制: ${limitDate} 之后）`
 
     try {
-      startCollecting(editingSourceId.value)
+      startCollecting(sourceId)
 
-      ElMessage.info(`开始执行 IGXE 首次数据获取: ${editForm.value.name}${limitDesc}`)
+      ElMessage.info(`开始执行 IGXE 首次数据获取: ${sourceName}${limitDesc}`)
 
       const response = await axios.post(apiUrls.igxeSyncHistoryData(), {
         steamID,
@@ -2913,7 +2179,7 @@ export function useDataSource() {
       }
     } catch (error) {
       console.error('IGXE 数据获取失败:', error)
-      let errorMessage = `IGXE 数据获取 ${editForm.value.name} 失败`
+      let errorMessage = `IGXE 数据获取 ${sourceName} 失败`
 
       if (error.response) {
         errorMessage =
@@ -2927,14 +2193,18 @@ export function useDataSource() {
 
       ElMessage.error(errorMessage)
     } finally {
-      stopCollecting(editingSourceId.value)
+      stopCollecting(sourceId)
     }
   }
 
   // 编辑对话框中的Steam"首次数据获取"功能
   // limitParams: { limitType: 'all'|'count'|'date', limitCount: number, limitDate: 'YYYY-MM-DD' }
   const handleEditSteamCollectAll = async (limitParams = {}) => {
-    if (!editForm.value.name) {
+    // 采集耗时较长，期间弹窗可能已关闭或切换到别的数据源，先固定当前的 ID 和名称
+    const sourceId = editingSourceId.value
+    const sourceName = editForm.value.name
+
+    if (!sourceName) {
       ElMessage.error('数据源信息不完整')
       return
     }
@@ -2949,7 +2219,7 @@ export function useDataSource() {
       return
     }
 
-    if (collectingSourceIds.value.has(editingSourceId.value)) {
+    if (collectingSourceIds.value.has(sourceId)) {
       ElMessage.info('该数据源正在采集中...')
       return
     }
@@ -2961,9 +2231,9 @@ export function useDataSource() {
     else if (limitType === 'date') limitDesc = `（日期限制: ${limitDate} 之后）`
 
     try {
-      startCollecting(editingSourceId.value)
+      startCollecting(sourceId)
 
-      ElMessage.info(`开始执行Steam首次数据获取: ${editForm.value.name}${limitDesc}`)
+      ElMessage.info(`开始执行Steam首次数据获取: ${sourceName}${limitDesc}`)
 
       const spiderData = {
         steamId: editForm.value.steamID || '',
@@ -2975,14 +2245,16 @@ export function useDataSource() {
 
       const response = await axios.post(apiUrls.steamSyncHistoryData(), spiderData)
 
-      if (response.status === 200) {
-        ElMessage.success(`${editForm.value.name} Steam数据获取完成！`)
+      if (response.data?.success === false) {
+        ElMessage.error(response.data.message || 'Steam数据获取失败')
+      } else if (response.status === 200) {
+        ElMessage.success(`${sourceName} Steam数据获取完成！`)
       } else {
         ElMessage.error(`Steam数据获取失败: ${response.data}`)
       }
     } catch (error) {
       console.error('Steam数据获取失败:', error)
-      let errorMessage = `Steam数据获取 ${editForm.value.name} 失败`
+      let errorMessage = `Steam数据获取 ${sourceName} 失败`
 
       if (error.response) {
         errorMessage = error.response.data?.message || `Steam数据获取失败 (${error.response.status})`
@@ -2994,7 +2266,7 @@ export function useDataSource() {
 
       ElMessage.error(errorMessage)
     } finally {
-      stopCollecting(editingSourceId.value)
+      stopCollecting(sourceId)
     }
   }
 
@@ -3520,82 +2792,6 @@ export function useDataSource() {
     }
   }
 
-  const removeSource = (source) => {
-    ElMessageBox.confirm(
-      `确定要删除数据源 "${source.dataName}" 吗？\n\n删除后将无法恢复，该数据源的所有配置信息都会被永久删除。`,
-      '⚠️ 危险操作 - 确认删除',
-      {
-        confirmButtonText: '确认删除',
-        cancelButtonText: '取消',
-        type: 'error',
-        buttonSize: 'default',
-        showClose: true,
-        closeOnClickModal: false,
-        closeOnPressEscape: false,
-        beforeClose: (action, instance, done) => {
-          if (action === 'confirm') {
-            ElMessageBox.confirm(
-              '这是最后确认，删除后无法恢复！',
-              '最终确认',
-              {
-                confirmButtonText: '我确定要删除',
-                cancelButtonText: '取消',
-                type: 'error'
-              }
-            ).then(() => {
-              done()
-            }).catch(() => {
-              // 取消最终确认，不关闭第一个对话框
-            })
-          } else {
-            done()
-          }
-        }
-      }
-    ).then(async () => {
-      try {
-        const response = await axios.delete(apiUrls.dataSourceDelete(source.dataID))
-
-        const result = response.data
-
-        if (result.success) {
-          const index = dataSources.value.findIndex(s => s.dataID === source.dataID)
-          if (index > -1) {
-            dataSources.value.splice(index, 1)
-            ElMessage.success('数据源删除成功')
-          }
-        } else {
-          ElMessage.error(result.message || '删除数据源失败')
-        }
-      } catch (error) {
-        console.error('删除数据源失败:', error)
-        let errorMessage = '删除数据源失败'
-        
-        if (error.response) {
-          errorMessage = error.response.data?.message || `删除失败 (${error.response.status})`
-        } else if (error.request) {
-          errorMessage = '无法连接到API服务器'
-        } else {
-          errorMessage = error.message || '删除失败'
-        }
-        
-        ElMessage.error(errorMessage)
-      }
-    })
-  }
-
-  const refreshAllSources = async () => {
-    refreshing.value = true
-    try {
-      await loadDataSources()
-      ElMessage.success('所有数据源已刷新')
-    } catch (error) {
-      ElMessage.error('刷新失败')
-    } finally {
-      refreshing.value = false
-    }
-  }
-
   const loadDataSources = async () => {
     try {
       // console.log('开始请求数据源API...')
@@ -3666,343 +2862,6 @@ export function useDataSource() {
   }
 
 
-  // Steam登录处理函数（添加数据源时）
-  const handleSteamLogin = async () => {
-    if (!inputForm.value.steamUsername || !inputForm.value.steamPassword) {
-      ElMessage.error('请输入Steam用户名和密码')
-      return
-    }
-
-    steamLoginLoading.value = true
-    inputForm.value.steamLoginMessage = ''
-    inputForm.value.steamLoginSuccess = false
-
-    try {
-      const loginData = {
-        username: inputForm.value.steamUsername,
-        password: inputForm.value.steamPassword,
-        twofactor_code: inputForm.value.steamTwofactorCode || '',
-        save_to_db: false  // 不直接保存，等用户保存数据源时再保存
-      }
-
-      const response = await axios.post(apiUrls.steamLogin(), loginData)
-      const result = response.data
-
-      if (result.success) {
-        // 登录成功
-        const baseCookies = result.base_cookies || result.baseCookies || result.cookies || ''
-        const inventoryCookies = result.inventory_cookies || result.inventoryCookies || result.cookies || ''
-        // 参考扫码登录逻辑，同时兼容 result.data 内返回 steam_id 的情况
-        const steamIdFromResp =
-          result.steam_id ||
-          result.steamId ||
-          result.data?.steam_id ||
-          result.data?.steamId
-        inputForm.value.steamBaseCookies = baseCookies
-        inputForm.value.steamInventoryCookies = inventoryCookies
-        inputForm.value.cookies = inventoryCookies
-        if (steamIdFromResp) {
-          inputForm.value.steamID = steamIdFromResp
-        }
-        if (result.persona_name) {
-          inputForm.value.steamName = result.persona_name
-        }
-        inputForm.value.steamLoginMessage = steamIdFromResp
-          ? '✅ Steam登录成功！Cookie与SteamID已获取'
-          : '✅ Steam登录成功！Cookie已获取，请填写SteamID'
-        inputForm.value.steamLoginSuccess = true
-        ElMessage.success(steamIdFromResp ? 'Steam登录成功，已自动填入SteamID' : 'Steam登录成功！请手动输入SteamID')
-      } else if (result.requires_twofactor) {
-        // 需要 Steam Guard 验证码
-        inputForm.value.steamLoginMessage = ''
-        inputForm.value.steamLoginSuccess = false
-        // 不再弹出提示
-      } else if (result.requires_emailauth) {
-        // 需要邮箱验证码
-        inputForm.value.steamLoginMessage = '⚠️ 需要邮箱验证码，请查收邮件后输入'
-        inputForm.value.steamLoginSuccess = false
-        ElMessage.warning('需要邮箱验证码')
-      } else if (result.requires_captcha) {
-        // 需要图形验证码
-        inputForm.value.steamLoginMessage = '⚠️ 需要图形验证码，请稍后重试或手动输入Cookie'
-        inputForm.value.steamLoginSuccess = false
-        ElMessage.warning('需要图形验证码')
-      } else {
-        // 其他错误
-        inputForm.value.steamLoginMessage = `❌ 登录失败: ${result.message}`
-        inputForm.value.steamLoginSuccess = false
-        ElMessage.error(result.message || '登录失败')
-      }
-    } catch (error) {
-      console.error('Steam登录失败:', error)
-      inputForm.value.steamLoginMessage = `❌ 登录失败: ${error.message || '网络错误'}`
-      inputForm.value.steamLoginSuccess = false
-      ElMessage.error('Steam登录失败，请检查网络连接')
-    } finally {
-      steamLoginLoading.value = false
-    }
-  }
-
-  // 生成Steam二维码
-  const handleGenerateQRCode = async () => {
-    steamQRLoading.value = true
-    steamQRCode.value = ''
-    steamQRStatus.value = ''
-
-    try {
-      ElMessage.info('正在生成Steam登录二维码...')
-      
-      // 调用后端API生成二维码
-      const response = await axios.post(apiUrls.steamQRGenerate())
-      
-      if (response.data.success) {
-        steamQRCode.value = response.data.data.qr_code
-        steamQRStatus.value = 'waiting'
-        inputForm.value.steamQRSessionId = response.data.data.session_id
-        
-        ElMessage.success('二维码生成成功，请使用Steam APP扫码')
-        
-        // 开始轮询检查二维码状态
-        startQRCodePolling()
-      } else {
-        ElMessage.error(response.data.message || '生成二维码失败')
-      }
-    } catch (error) {
-      console.error('生成二维码失败:', error)
-      ElMessage.error('生成二维码失败，请检查网络连接')
-    } finally {
-      steamQRLoading.value = false
-    }
-  }
-
-  // 获取二维码状态文本
-  const getSteamQRStatusText = () => {
-    const statusMap = {
-      'waiting': '等待扫码中...',
-      'success': '✅ 登录成功',
-      'expired': '❌ 二维码已过期'
-    }
-    return statusMap[steamQRStatus.value] || '未知状态'
-  }
-
-  // 开始轮询检查二维码状态
-  const startQRCodePolling = () => {
-    // 清除已有定时器
-    if (steamQRCheckTimer.value) {
-      clearInterval(steamQRCheckTimer.value)
-    }
-
-    // 每3秒检查一次
-    steamQRCheckTimer.value = setInterval(async () => {
-      try {
-        const response = await axios.post(apiUrls.steamQRPoll(), {
-          session_id: inputForm.value.steamQRSessionId
-        })
-        
-        if (response.data.success) {
-          if (response.data.status === 'success') {
-            // 登录成功
-            steamQRStatus.value = 'success'
-            
-            // 填充Cookie与SteamID
-            const baseCookies = response.data.data?.base_cookies || response.data.data?.baseCookies || response.data.data?.cookies || ''
-            const inventoryCookies = response.data.data?.inventory_cookies || response.data.data?.inventoryCookies || response.data.data?.cookies || ''
-            inputForm.value.steamBaseCookies = baseCookies
-            inputForm.value.steamInventoryCookies = inventoryCookies
-            inputForm.value.cookies = inventoryCookies
-            if (response.data.data?.steam_id) {
-              inputForm.value.steamID = response.data.data.steam_id
-            }
-            if (response.data.data?.persona_name) {
-              inputForm.value.steamName = response.data.data.persona_name
-            }
-            inputForm.value.steamLoginSuccess = true
-            
-            // 显示成功消息
-            const accountName = response.data.data.account_name || ''
-            const steamIdMsg = response.data.data?.steam_id ? '（SteamID已自动填入）' : ''
-            inputForm.value.steamLoginMessage = `✅ 扫码登录成功！${accountName ? '账号: ' + accountName : ''}${steamIdMsg}`
-            
-            clearInterval(steamQRCheckTimer.value)
-            ElMessage.success('Steam扫码登录成功！已填入Cookie与SteamID，可直接保存')
-            
-            // 自动保存并关闭弹窗
-            ElMessage.info('正在自动保存数据源配置...')
-            setTimeout(() => {
-              handleSubmit()
-            }, 1000)
-          } else if (response.data.status === 'waiting') {
-            // 继续等待
-            steamQRStatus.value = 'waiting'
-          }
-        } else {
-          // 出错或过期
-          steamQRStatus.value = 'expired'
-          clearInterval(steamQRCheckTimer.value)
-          ElMessage.warning(response.data.message || '二维码已过期，请重新生成')
-        }
-      } catch (error) {
-        console.error('检查二维码状态失败:', error)
-        clearInterval(steamQRCheckTimer.value)
-        steamQRStatus.value = 'expired'
-        ElMessage.error('检查二维码状态失败')
-      }
-    }, 3000) // 每3秒检查一次
-  }
-
-  // 编辑表单 - 生成Steam二维码
-  const handleEditGenerateQRCode = async () => {
-    steamQRLoading.value = true
-    steamQRCode.value = ''
-    steamQRStatus.value = ''
-
-    try {
-      ElMessage.info('正在生成Steam登录二维码...')
-      
-      // 调用后端API生成二维码
-      const response = await axios.post(apiUrls.steamQRGenerate())
-      
-      if (response.data.success) {
-        steamQRCode.value = response.data.data.qr_code
-        steamQRStatus.value = 'waiting'
-        editForm.value.steamQRSessionId = response.data.data.session_id
-        
-        ElMessage.success('二维码生成成功，请使用Steam APP扫码')
-        
-        // 开始轮询检查二维码状态（编辑表单版本）
-        startEditQRCodePolling()
-      } else {
-        ElMessage.error(response.data.message || '生成二维码失败')
-      }
-    } catch (error) {
-      console.error('生成二维码失败:', error)
-      ElMessage.error('生成二维码失败，请检查网络连接')
-    } finally {
-      steamQRLoading.value = false
-    }
-  }
-
-  // 编辑表单 - 开始轮询检查二维码状态
-  const startEditQRCodePolling = () => {
-    // 清除已有定时器
-    if (steamQRCheckTimer.value) {
-      clearInterval(steamQRCheckTimer.value)
-    }
-
-    // 每3秒检查一次
-    steamQRCheckTimer.value = setInterval(async () => {
-      try {
-        const response = await axios.post(apiUrls.steamQRPoll(), {
-          session_id: editForm.value.steamQRSessionId
-        })
-        
-        if (response.data.success) {
-          if (response.data.status === 'success') {
-            // 登录成功
-            steamQRStatus.value = 'success'
-            
-            // 更新Cookie与SteamID
-            const baseCookies = response.data.data?.base_cookies || response.data.data?.baseCookies || response.data.data?.cookies || ''
-            const inventoryCookies = response.data.data?.inventory_cookies || response.data.data?.inventoryCookies || response.data.data?.cookies || ''
-            editForm.value.steamBaseCookies = baseCookies
-            editForm.value.steamInventoryCookies = inventoryCookies
-            editForm.value.cookies = inventoryCookies
-            if (response.data.data?.steam_id) {
-              editForm.value.steamID = response.data.data.steam_id
-            }
-            if (response.data.data?.persona_name) {
-              editForm.value.steamName = response.data.data.persona_name
-            }
-            
-            clearInterval(steamQRCheckTimer.value)
-            ElMessage.success('Steam扫码登录成功！基础/库存Cookies 与 SteamID 已更新')
-            
-            // 自动保存并关闭弹窗
-            ElMessage.info('正在自动保存数据源配置...')
-            setTimeout(() => {
-              handleEditSubmit()
-            }, 1000)
-          } else if (response.data.status === 'waiting') {
-            // 继续等待
-            steamQRStatus.value = 'waiting'
-          }
-        } else {
-          // 出错或过期
-          steamQRStatus.value = 'expired'
-          clearInterval(steamQRCheckTimer.value)
-          ElMessage.warning(response.data.message || '二维码已过期，请重新生成')
-        }
-      } catch (error) {
-        console.error('检查二维码状态失败:', error)
-        clearInterval(steamQRCheckTimer.value)
-        steamQRStatus.value = 'expired'
-        ElMessage.error('检查二维码状态失败')
-      }
-    }, 3000) // 每3秒检查一次
-  }
-
-  // Steam登录处理函数（编辑数据源时）
-  const handleEditSteamLogin = async () => {
-    if (!editForm.value.steamUsername || !editForm.value.steamPassword) {
-      ElMessage.error('请输入Steam用户名和密码')
-      return
-    }
-    // 列表接口只返回打码后的密码（******后4位），重新登录需要手动输入真实密码
-    if (editForm.value.steamPassword.startsWith('******')) {
-      ElMessage.warning('已保存的密码不会回显，请重新输入Steam密码')
-      return
-    }
-
-    steamLoginLoading.value = true
-
-    try {
-      const loginData = {
-        username: editForm.value.steamUsername,
-        password: editForm.value.steamPassword,
-        twofactor_code: editForm.value.steamTwofactorCode || '',
-        save_to_db: false
-      }
-
-      const response = await axios.post(apiUrls.steamLogin(), loginData)
-      const result = response.data
-
-      if (result.success) {
-        // 登录成功
-        const baseCookies = result.base_cookies || result.baseCookies || result.cookies || ''
-        const inventoryCookies = result.inventory_cookies || result.inventoryCookies || result.cookies || ''
-        // 参考扫码登录逻辑，同时兼容 result.data 内返回 steam_id 的情况
-        const steamIdFromResp =
-          result.steam_id ||
-          result.steamId ||
-          result.data?.steam_id ||
-          result.data?.steamId
-        editForm.value.steamBaseCookies = baseCookies
-        editForm.value.steamInventoryCookies = inventoryCookies
-        editForm.value.cookies = inventoryCookies
-        if (steamIdFromResp) {
-          editForm.value.steamID = steamIdFromResp
-        }
-        if (result.persona_name) {
-          editForm.value.steamName = result.persona_name
-        }
-        ElMessage.success(steamIdFromResp ? 'Steam重新登录成功，已自动填入SteamID' : 'Steam重新登录成功！请手动输入SteamID')
-      } else if (result.requires_twofactor) {
-        // 不再弹出提示
-      } else if (result.requires_emailauth) {
-        ElMessage.warning('需要邮箱验证码，请查收邮件后输入')
-      } else if (result.requires_captcha) {
-        ElMessage.warning('需要图形验证码，请稍后重试')
-      } else {
-        ElMessage.error(result.message || '登录失败')
-      }
-    } catch (error) {
-      console.error('Steam登录失败:', error)
-      ElMessage.error('Steam登录失败，请检查网络连接')
-    } finally {
-      steamLoginLoading.value = false
-    }
-  }
-
   // 启动数据源列表自动刷新
   const startAutoRefresh = () => {
     // 清除已有定时器
@@ -4024,289 +2883,7 @@ export function useDataSource() {
     }
   }
 
-  // ==================== 悠悠有品短信登录相关方法 ====================
   
-  // 发送短信验证码（添加对话框）
-  const handleSendSmsCode = async () => {
-    if (!inputForm.value.yyypPhone) {
-      ElMessage.error('请输入手机号')
-      return
-    }
-    
-    // 验证手机号格式
-    const phoneRegex = /^1[3-9]\d{9}$/
-    if (!phoneRegex.test(inputForm.value.yyypPhone)) {
-      ElMessage.error('请输入正确的手机号')
-      return
-    }
-    
-    sendingSmsCode.value = true
-    try {
-      // TODO: 调用后端API发送短信验证码
-      // const response = await axios.post(apiUrls.sendYyypSmsCode, {
-      //   phone: inputForm.value.yyypPhone
-      // })
-      
-      // 模拟发送成功
-      ElMessage.success('验证码已发送，请查收短信')
-      
-      // 开始倒计时
-      smsCodeCountdown.value = 60
-      smsCodeTimer.value = setInterval(() => {
-        smsCodeCountdown.value--
-        if (smsCodeCountdown.value <= 0) {
-          clearInterval(smsCodeTimer.value)
-          smsCodeTimer.value = null
-        }
-      }, 1000)
-    } catch (error) {
-      console.error('发送验证码失败:', error)
-      ElMessage.error('发送验证码失败: ' + (error.response?.data?.message || error.message))
-    } finally {
-      sendingSmsCode.value = false
-    }
-  }
-  
-  // 短信登录（添加对话框）
-  const handleYyypSmsLogin = async () => {
-    if (!inputForm.value.yyypSessionId) {
-      ElMessage.error('请先生成或输入Session ID')
-      return
-    }
-    
-    if (!inputForm.value.yyypPhone) {
-      ElMessage.error('请输入手机号')
-      return
-    }
-    
-    if (!inputForm.value.yyypSmsCode) {
-      ElMessage.error('请输入验证码')
-      return
-    }
-    
-    yyypSmsLoginLoading.value = true
-    try {
-      // TODO: 调用后端API进行短信登录
-      // const response = await axios.post(apiUrls.yyypSmsLogin, {
-      //   sessionId: inputForm.value.yyypSessionId,
-      //   phone: inputForm.value.yyypPhone,
-      //   code: inputForm.value.yyypSmsCode
-      // })
-      
-      // 模拟登录成功，自动填充配置信息
-      ElMessage.success('登录成功！配置信息已自动填充')
-      yyypSmsLoginStatus.value = 'success'
-      
-      // 将短信登录的 Session ID 同步到认证令牌配置中
-      inputForm.value.sessionid = inputForm.value.yyypSessionId
-      
-      // TODO: 从后端响应中获取配置信息并填充到表单
-      // inputForm.value.phone = response.data.phone
-      // inputForm.value.sessionid = response.data.sessionid  // 后端返回的sessionid
-      // inputForm.value.token = response.data.token
-      // inputForm.value.appVersion = response.data.appVersion
-      // inputForm.value.appType = response.data.appType
-      // inputForm.value.userId = response.data.userId
-      // inputForm.value.steamId = response.data.steamId
-      // inputForm.value.deviceName = response.data.deviceName
-      // inputForm.value.devicetoken = response.data.devicetoken
-      // inputForm.value.deviceid = response.data.deviceid
-      // inputForm.value.deviceInfo = response.data.deviceInfo
-      // inputForm.value.deviceuk = response.data.deviceuk
-      // inputForm.value.uk = response.data.uk
-      // inputForm.value.sk = response.data.sk
-      
-      // 自动展开配置折叠面板
-      inputYyypConfigCollapse.value = ['config']
-    } catch (error) {
-      console.error('短信登录失败:', error)
-      ElMessage.error('登录失败: ' + (error.response?.data?.message || error.message))
-      yyypSmsLoginStatus.value = 'failed'
-    } finally {
-      yyypSmsLoginLoading.value = false
-    }
-  }
-  
-  // 发送短信验证码（编辑对话框）
-  const handleEditSendSmsCode = async () => {
-    if (!editForm.value.yyypPhone) {
-      ElMessage.error('请输入手机号')
-      return
-    }
-    
-    // 验证手机号格式
-    const phoneRegex = /^1[3-9]\d{9}$/
-    if (!phoneRegex.test(editForm.value.yyypPhone)) {
-      ElMessage.error('请输入正确的手机号')
-      return
-    }
-    
-    editSendingSmsCode.value = true
-    try {
-      // TODO: 调用后端API发送短信验证码
-      // const response = await axios.post(apiUrls.sendYyypSmsCode, {
-      //   phone: editForm.value.yyypPhone
-      // })
-      
-      // 模拟发送成功
-      ElMessage.success('验证码已发送，请查收短信')
-      
-      // 开始倒计时
-      editSmsCodeCountdown.value = 60
-      editSmsCodeTimer.value = setInterval(() => {
-        editSmsCodeCountdown.value--
-        if (editSmsCodeCountdown.value <= 0) {
-          clearInterval(editSmsCodeTimer.value)
-          editSmsCodeTimer.value = null
-        }
-      }, 1000)
-    } catch (error) {
-      console.error('发送验证码失败:', error)
-      ElMessage.error('发送验证码失败: ' + (error.response?.data?.message || error.message))
-    } finally {
-      editSendingSmsCode.value = false
-    }
-  }
-  
-  // 短信登录（编辑对话框）
-  const handleEditYyypSmsLogin = async () => {
-    if (!editForm.value.yyypSessionId) {
-      ElMessage.error('请先生成或输入Session ID')
-      return
-    }
-    
-    if (!editForm.value.yyypPhone) {
-      ElMessage.error('请输入手机号')
-      return
-    }
-    
-    if (!editForm.value.yyypSmsCode) {
-      ElMessage.error('请输入验证码')
-      return
-    }
-    
-    editYyypSmsLoginLoading.value = true
-    try {
-      // TODO: 调用后端API进行短信登录
-      // const response = await axios.post(apiUrls.yyypSmsLogin, {
-      //   sessionId: editForm.value.yyypSessionId,
-      //   phone: editForm.value.yyypPhone,
-      //   code: editForm.value.yyypSmsCode
-      // })
-      
-      // 模拟登录成功，自动填充配置信息
-      ElMessage.success('登录成功！配置信息已自动填充')
-      
-      // 将短信登录的 Session ID 同步到认证令牌配置中
-      editForm.value.sessionid = editForm.value.yyypSessionId
-      
-      // TODO: 从后端响应中获取配置信息并填充到表单
-      // editForm.value.phone = response.data.phone
-      // editForm.value.sessionid = response.data.sessionid  // 后端返回的sessionid
-      // editForm.value.token = response.data.token
-      // editForm.value.appVersion = response.data.appVersion
-      // editForm.value.appType = response.data.appType
-      // editForm.value.userId = response.data.userId
-      // editForm.value.steamId = response.data.steamId
-      // editForm.value.deviceName = response.data.deviceName
-      // editForm.value.devicetoken = response.data.devicetoken
-      // editForm.value.deviceid = response.data.deviceid
-      // editForm.value.deviceInfo = response.data.deviceInfo
-      // editForm.value.deviceuk = response.data.deviceuk
-      // editForm.value.uk = response.data.uk
-      // editForm.value.sk = response.data.sk
-      
-      // 自动展开配置折叠面板，方便查看
-      editYyypBasicCollapse.value = ['basic']
-      editYyypTokenCollapse.value = ['token']
-    } catch (error) {
-      console.error('短信登录失败:', error)
-      ElMessage.error('登录失败: ' + (error.response?.data?.message || error.message))
-    } finally {
-      editYyypSmsLoginLoading.value = false
-    }
-  }
-  
-  // 生成SessionID（添加对话框）
-  const handleGenerateSessionId = async () => {
-    generatingSessionId.value = true
-    try {
-      // TODO: 调用后端API生成SessionID
-      // const response = await axios.post(apiUrls.generateYyypSessionId)
-      // inputForm.value.yyypSessionId = response.data.sessionId
-      
-      // 模拟生成SessionID
-      const randomSessionId = 'SESSION_' + Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15)
-      inputForm.value.yyypSessionId = randomSessionId
-      ElMessage.success('SessionID生成成功')
-    } catch (error) {
-      console.error('生成SessionID失败:', error)
-      ElMessage.error('生成SessionID失败: ' + (error.response?.data?.message || error.message))
-    } finally {
-      generatingSessionId.value = false
-    }
-  }
-  
-  // 生成SessionID（编辑对话框）
-  const handleEditGenerateSessionId = async () => {
-    editGeneratingSessionId.value = true
-    try {
-      // TODO: 调用后端API生成SessionID
-      // const response = await axios.post(apiUrls.generateYyypSessionId)
-      // editForm.value.yyypSessionId = response.data.sessionId
-      
-      // 模拟生成SessionID
-      const randomSessionId = 'SESSION_' + Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15)
-      editForm.value.yyypSessionId = randomSessionId
-      ElMessage.success('SessionID生成成功')
-    } catch (error) {
-      console.error('生成SessionID失败:', error)
-      ElMessage.error('生成SessionID失败: ' + (error.response?.data?.message || error.message))
-    } finally {
-      editGeneratingSessionId.value = false
-    }
-  }
-  
-  // 生成DeviceID（添加对话框）
-  const handleGenerateDeviceId = async () => {
-    generatingDeviceId.value = true
-    try {
-      // TODO: 调用后端API生成DeviceID
-      // const response = await axios.post(apiUrls.generateYyypDeviceId)
-      // inputForm.value.yyypDeviceId = response.data.deviceId
-      
-      // 模拟生成DeviceID
-      const randomDeviceId = 'DEVICE_' + Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15)
-      inputForm.value.yyypDeviceId = randomDeviceId
-      ElMessage.success('DeviceID生成成功')
-    } catch (error) {
-      console.error('生成DeviceID失败:', error)
-      ElMessage.error('生成DeviceID失败: ' + (error.response?.data?.message || error.message))
-    } finally {
-      generatingDeviceId.value = false
-    }
-  }
-  
-  // 生成DeviceID（编辑对话框）
-  const handleEditGenerateDeviceId = async () => {
-    editGeneratingDeviceId.value = true
-    try {
-      // TODO: 调用后端API生成DeviceID
-      // const response = await axios.post(apiUrls.generateYyypDeviceId)
-      // editForm.value.yyypDeviceId = response.data.deviceId
-      
-      // 模拟生成DeviceID
-      const randomDeviceId = 'DEVICE_' + Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15)
-      editForm.value.yyypDeviceId = randomDeviceId
-      ElMessage.success('DeviceID生成成功')
-    } catch (error) {
-      console.error('生成DeviceID失败:', error)
-      ElMessage.error('生成DeviceID失败: ' + (error.response?.data?.message || error.message))
-    } finally {
-      editGeneratingDeviceId.value = false
-    }
-  }
-
   onMounted(() => {
     loadDataSources()
     startAutoRefresh() // 启动自动刷新
@@ -4315,19 +2892,11 @@ export function useDataSource() {
   // 页面卸载时清理定时器
   onBeforeUnmount(() => {
     stopAutoRefresh()
-    if (steamQRCheckTimer.value) {
-      clearInterval(steamQRCheckTimer.value)
-    }
-    if (tokenCheckTimer.value) {
-      clearInterval(tokenCheckTimer.value)
-    }
     // 注意：全局定时器不需要在组件卸载时清理，它会持续运行
   })
 
   return {
     submitting,
-    testing,
-    refreshing,
     editingSourceId,
     collectingSourceIds,
     editDialogVisible,
@@ -4345,16 +2914,11 @@ export function useDataSource() {
     isTypeDisabled,
     isIndependentTypeDisabled,
     getSourceTypeLabel,
-    getSourceTypeColor,
     getSteamGroupName,
     getSourceIcon,
     getSourceBadge,
-    getUpdateFreqLabel,
-    formatTime,
     handleSubmit,
     resetForm,
-    testConnection,
-    testSourceConnection,
     startCollection,
     editSource,
     toggleEditSourceStatus,
@@ -4369,63 +2933,7 @@ export function useDataSource() {
     c5gameFormRef,
     igxeFormRef,
     // GetAppToken 相关
-    buffTokenLoading,
-    yyypTokenLoading,
-    perfectWorldTokenLoading,
-    csfloatTokenLoading,
-    buffTokenStatus,
-    yyypTokenStatus,
-    perfectWorldTokenStatus,
-    csfloatTokenStatus,
-    startBuffTokenCollection,
-    startYyypTokenCollection,
-    startPerfectWorldTokenCollection,
-    startCsfloatTokenCollection,
     proxyAddress,
-    // 悠悠有品短信登录相关
-    yyypSmsLoginLoading,
-    yyypSmsLoginStatus,
-    sendingSmsCode,
-    smsCodeCountdown,
-    handleSendSmsCode,
-    handleYyypSmsLogin,
-    generatingSessionId,
-    handleGenerateSessionId,
-    generatingDeviceId,
-    handleGenerateDeviceId,
-    editYyypSmsLoginLoading,
-    editSendingSmsCode,
-    editSmsCodeCountdown,
-    handleEditSendSmsCode,
-    handleEditYyypSmsLogin,
-    editGeneratingSessionId,
-    handleEditGenerateSessionId,
-    editGeneratingDeviceId,
-    handleEditGenerateDeviceId,
-    // 编辑对话框折叠面板
-    editYyypBasicCollapse,
-    editYyypTokenCollapse,
-    editYyypDeviceCollapse,
-    editYyypAdvancedCollapse,
-    editBuffBasicCollapse,
-    editBuffAppCollapse,
-    editBuffDeviceCollapse,
-    editBuffSystemCollapse,
-    editBuffDisplayCollapse,
-    editBuffLocaleCollapse,
-    inputBuffCollapse,
-    inputPerfectWorldCollapse,
-    inputCsfloatCollapse,
-    inputCsqaqCollapse,
-    inputSteamdtCollapse,
-    inputSteamCollapse,
-    inputYyypConfigCollapse,
-    editSteamCollapse,
-    editSteamLoginCollapse,
-    editPerfectWorldCollapse,
-    editCsfloatCollapse,
-    editCsqaqCollapse,
-    editSteamdtCollapse,
     handleEditBuffCollectAll,
     handleEditCsfloatCollectAll,
     handleEditC5gameCollectAll,
@@ -4436,16 +2944,5 @@ export function useDataSource() {
     openAddDialogForNewSteam,
     openAddIndependentDataSource,
     handleAddDialogClose,
-    removeSource,
-    refreshAllSources,
-    steamLoginLoading,
-    handleSteamLogin,
-    handleEditSteamLogin,
-    handleEditGenerateQRCode,
-    steamQRCode,
-    steamQRLoading,
-    steamQRStatus,
-    handleGenerateQRCode,
-    getSteamQRStatusText
   }
 }

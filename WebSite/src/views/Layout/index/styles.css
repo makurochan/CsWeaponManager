@@ -241,6 +241,59 @@
     max-width: none;
     width: 100%;
   }
+
+  .sidebar-spacer {
+    display: none;
+  }
+
+  /* 收起时压成一行：标题 | 可横向滑动的图标 | 退出 */
+  .sidebar.collapsed {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+    overflow: hidden;
+  }
+
+  .sidebar.collapsed .sidebar-header {
+    flex-shrink: 0;
+    margin-bottom: 0;
+  }
+
+  .sidebar.collapsed .title-rest,
+  .sidebar.collapsed .menu-text,
+  .sidebar.collapsed .username {
+    display: none;
+  }
+
+  .sidebar.collapsed ul {
+    flex: 1;
+    min-width: 0;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 0.25rem;
+    overflow-x: auto;
+  }
+
+  .sidebar.collapsed li {
+    flex: 0 0 auto;
+    width: 2.5rem;
+    justify-content: center;
+  }
+
+  .sidebar.collapsed .menu-icon {
+    margin-right: 0;
+  }
+
+  .sidebar.collapsed .sidebar-footer {
+    flex-shrink: 0;
+    padding: 0;
+    border-top: none;
+  }
+
+  .sidebar.collapsed .logout-btn-icon {
+    width: 2rem;
+    height: 2rem;
+  }
 }
 
 /* iPad 设备专用样式 */

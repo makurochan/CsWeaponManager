@@ -12,6 +12,8 @@
 - 跨平台允许(只看 data_user)
 - 实收口径:sell.price 即为实收;profit = (sell.price - buy.price) * quantity
 - FIFO 只从 buy.order_time <= sell.order_time 的买入中取(任一侧时间缺失时按旧逻辑放行)
+- 自动配对前先清理买卖任一侧已不是「已完成」的自动配对(手动配对保留)
+- ID_sub 为空时 SQLite 存 NULL、MySQL 主键列存空串,比较时一律 COALESCE 成空串
 - 配对过程用进程内锁 + 单事务包住;pnl_pairing 记录 sell_from(老数据为空时按 ID 兼容)
 - 金额用 Decimal 计算,存储仍为 REAL
 """
@@ -122,7 +124,7 @@ def _fetch_buys(db: DatabaseManager, data_user: Optional[str], steam_hash_name: 
            COALESCE((
                SELECT SUM(p.quantity) FROM pnl_pairing p
                WHERE p.buy_id = b.ID AND p.buy_from = b.[from]
-                 AND (p.buy_id_sub = b.ID_sub OR (p.buy_id_sub IS NULL AND b.ID_sub IS NULL))
+                 AND COALESCE(p.buy_id_sub, '') = COALESCE(b.ID_sub, '')
            ), 0) AS used
     FROM buy b
     WHERE b.status = ?
@@ -164,7 +166,7 @@ def _fetch_sells(db: DatabaseManager, data_user: Optional[str], steam_hash_name:
            EXISTS(
                SELECT 1 FROM pnl_pairing p
                WHERE p.sell_id = s.ID
-                 AND (p.sell_id_sub = s.ID_sub OR (p.sell_id_sub IS NULL AND s.ID_sub IS NULL))
+                 AND COALESCE(p.sell_id_sub, '') = COALESCE(s.ID_sub, '')
                  AND (p.sell_from IS NULL OR p.sell_from = s.[from])
            ) AS already_paired
     FROM sell s
@@ -236,6 +238,28 @@ def _insert_pairing(db: DatabaseManager, buy: Dict[str, Any], sell: Dict[str, An
     return db.execute_insert(sql, params)
 
 
+def _remove_stale_auto_pairs(db, data_user: Optional[str], steam_hash_name: Optional[str]) -> int:
+    """
+    删除买卖任一侧已不再是「已完成」的自动配对,释放另一侧重新参与配对;返回删除数。
+    - 手动配对保留;对应的买卖记录已不存在的也不动
+    - 用户剔除过的配对只在出售侧失效时删除:买入侧失效就删的话,出售会重新配对并计入统计,丢掉剔除
+    """
+    def stale(side: str) -> str:
+        match = f"SELECT 1 FROM {side} t WHERE {_PAIRING_MATCH_SQL[side]}"
+        return f"(EXISTS ({match}) AND NOT EXISTS ({match} AND t.status = ?))"
+
+    sql = (f"DELETE FROM pnl_pairing WHERE pair_type = 'auto'"
+           f" AND ({stale('sell')} OR (COALESCE(is_excluded, 0) = 0 AND {stale('buy')}))")
+    params: List[Any] = [COMPLETED_STATUS, COMPLETED_STATUS]
+    if data_user:
+        sql += " AND data_user = ?"
+        params.append(data_user)
+    if steam_hash_name:
+        sql += " AND steam_hash_name = ?"
+        params.append(steam_hash_name)
+    return db.execute_update(sql, tuple(params))
+
+
 def run_auto_pairing(data_user: Optional[str] = None,
                      steam_hash_name: Optional[str] = None) -> Dict[str, Any]:
     """
@@ -246,7 +270,7 @@ def run_auto_pairing(data_user: Optional[str] = None,
         steam_hash_name: 限定单一物品(调试用)
 
     Returns:
-        { pairs_created, paired_quantity, buys_remaining, sells_remaining }
+        { pairs_removed, pairs_created, paired_quantity, buys_remaining, sells_remaining }
     """
     # 进程内锁 + 单事务:读取余量与写入配对之间不允许其他配对操作插入,失败整体回滚
     with _PAIRING_LOCK, _transaction() as db:
@@ -255,6 +279,7 @@ def run_auto_pairing(data_user: Optional[str] = None,
 
 def _run_auto_pairing_tx(db, data_user: Optional[str], steam_hash_name: Optional[str]) -> Dict[str, Any]:
     """自动配对主体(调用方负责加锁与事务)"""
+    pairs_removed = _remove_stale_auto_pairs(db, data_user, steam_hash_name)
     buys = _fetch_buys(db, data_user, steam_hash_name)
     sells = _fetch_sells(db, data_user, steam_hash_name)
 
@@ -299,6 +324,7 @@ def _run_auto_pairing_tx(db, data_user: Optional[str], steam_hash_name: Optional
     sells_remaining = sum(1 for g in sells_by_group.values() for _ in g) - paired_quantity
 
     return {
+        'pairs_removed': pairs_removed,
         'pairs_created': pairs_created,
         'paired_quantity': paired_quantity,
         'buys_remaining': buys_remaining,
@@ -313,9 +339,9 @@ def _load_sell(db, sell_id: str, sell_id_sub: Optional[str],
         SELECT ID, ID_sub, [from], steam_hash_name, data_user, price, order_time
         FROM sell
         WHERE ID = ?
-          AND (ID_sub IS ? OR (ID_sub IS NULL AND ? IS NULL))
+          AND COALESCE(ID_sub, '') = COALESCE(?, '')
         """
-    params: List[Any] = [sell_id, sell_id_sub, sell_id_sub]
+    params: List[Any] = [sell_id, sell_id_sub]
     if sell_from:
         sql += " AND [from] = ?"
         params.append(sell_from)
@@ -337,10 +363,10 @@ def _sell_already_paired(db, sell: Dict[str, Any]) -> bool:
         """
         SELECT COUNT(*) FROM pnl_pairing
         WHERE sell_id = ?
-          AND (sell_id_sub IS ? OR (sell_id_sub IS NULL AND ? IS NULL))
+          AND COALESCE(sell_id_sub, '') = COALESCE(?, '')
           AND (sell_from IS NULL OR sell_from = ?)
         """,
-        (sell['ID'], sell['ID_sub'], sell['ID_sub'], sell['from'])
+        (sell['ID'], sell['ID_sub'], sell['from'])
     )
     return bool(rows) and int(rows[0][0] or 0) > 0
 
@@ -354,8 +380,8 @@ def manual_pair(buy_id: str, buy_from: str, sell_id: str,
     手动建立一对配对
     返回 (success, message, pairing_id)
     """
-    if quantity <= 0:
-        return False, 'quantity 必须大于 0', None
+    if quantity != 1:
+        return False, '每条出售记录对应 1 件,quantity 只能为 1', None
     with _PAIRING_LOCK, _transaction() as db:
         return _manual_pair_tx(db, buy_id, buy_from, sell_id, buy_id_sub,
                                sell_id_sub, quantity, sell_from)
@@ -370,10 +396,10 @@ def _manual_pair_tx(db, buy_id, buy_from, sell_id, buy_id_sub,
                price, order_time, COALESCE(buy_number, 1)
         FROM buy
         WHERE ID = ? AND [from] = ?
-          AND (ID_sub IS ? OR (ID_sub IS NULL AND ? IS NULL))
+          AND COALESCE(ID_sub, '') = COALESCE(?, '')
         LIMIT 1
         """,
-        (buy_id, buy_from, buy_id_sub, buy_id_sub)
+        (buy_id, buy_from, buy_id_sub)
     )
     if not buy_rows:
         return False, '未找到指定的买入记录', None
@@ -389,9 +415,9 @@ def _manual_pair_tx(db, buy_id, buy_from, sell_id, buy_id_sub,
         """
         SELECT COALESCE(SUM(quantity), 0) FROM pnl_pairing
         WHERE buy_id = ? AND buy_from = ?
-          AND (buy_id_sub IS ? OR (buy_id_sub IS NULL AND ? IS NULL))
+          AND COALESCE(buy_id_sub, '') = COALESCE(?, '')
         """,
-        (buy_id, buy_from, buy_id_sub, buy_id_sub)
+        (buy_id, buy_from, buy_id_sub)
     )
     buy_used = int(used_rows[0][0] or 0) if used_rows else 0
     if buy_qty - buy_used < quantity:
@@ -418,8 +444,8 @@ def manual_pair_price(sell_id: str, buy_price: Any,
     买入侧字段留空(buy_id/buy_from/buy_order_time 为 NULL),buy_price 取手动输入值
     返回 (success, message, pairing_id)
     """
-    if quantity <= 0:
-        return False, 'quantity 必须大于 0', None
+    if quantity != 1:
+        return False, '每条出售记录对应 1 件,quantity 只能为 1', None
     try:
         bp = Decimal(str(buy_price).strip())
     except (InvalidOperation, ValueError, TypeError):
@@ -474,11 +500,11 @@ def set_excluded(pairing_id: int, excluded: bool, reason: Optional[str] = None) 
 _PAIRING_MATCH_SQL = {
     'buy': (
         "t.ID = pnl_pairing.buy_id AND t.[from] = pnl_pairing.buy_from"
-        " AND (t.ID_sub = pnl_pairing.buy_id_sub OR (t.ID_sub IS NULL AND pnl_pairing.buy_id_sub IS NULL))"
+        " AND COALESCE(t.ID_sub, '') = COALESCE(pnl_pairing.buy_id_sub, '')"
     ),
     'sell': (
         "t.ID = pnl_pairing.sell_id"
-        " AND (t.ID_sub = pnl_pairing.sell_id_sub OR (t.ID_sub IS NULL AND pnl_pairing.sell_id_sub IS NULL))"
+        " AND COALESCE(t.ID_sub, '') = COALESCE(pnl_pairing.sell_id_sub, '')"
         " AND (pnl_pairing.sell_from IS NULL OR pnl_pairing.sell_from = t.[from])"
     ),
 }

@@ -23,6 +23,11 @@ div, section, article, aside, main, header, footer, nav {
     color: #e6edf3;
 }
 
+/* 饰品搜索结果滚动加载：关闭滚动锚定，否则追加数据后视口仍停在列表底部，会一直自动加载下一页 */
+#app:has(.weapon-search-component) {
+    overflow-anchor: none;
+}
+
 /* 防止任何元素有白色背景 - 已移除强制背景色设置 */
 
 /* CSS变量定义 */
@@ -407,8 +412,9 @@ div, section, article, aside, main, header, footer, nav {
         flex-direction: column;
     }
 
+    /* 顶栏参与正常布局（sticky），高度随内容变化也不会遮住下方页面 */
     .sidebar {
-        position: fixed;
+        position: sticky;
         top: 0;
         left: 0;
         width: 100%;
@@ -422,7 +428,7 @@ div, section, article, aside, main, header, footer, nav {
     }
 
     .sidebar.collapsed {
-        position: fixed;
+        position: sticky;
         top: 0;
         left: 0;
         width: 100%;
@@ -435,11 +441,11 @@ div, section, article, aside, main, header, footer, nav {
         border-bottom: 1px solid var(--border-default);
     }
 
-    .main-content {
+    .main-content,
+    .sidebar.collapsed + .main-content {
         margin-left: 0;
-        margin-right: 10px; /* 移动端也使用10px右边距 */
-        margin-top: 120px; /* 为移动端侧边栏留出空间 */
-        width: calc(100vw - 10px);
+        margin-right: 0;
+        width: 100%;
         padding: 1rem;
     }
 

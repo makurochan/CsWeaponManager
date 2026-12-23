@@ -747,6 +747,25 @@ export function useItemSearch() {
     return payload
   }
 
+  // 列表请求序号：换武器、换筛选、刷新都会加一，晚到的旧响应直接丢弃
+  let yyypListSeq = 0
+  let buffListSeq = 0
+
+  // 重新加载悠悠列表前清空旧列表和旧选中项，避免旧商品被当成新列表的商品购买
+  const beginYYYPListLoad = () => {
+    yyypCommodities.value = []
+    yyypHasMore.value = false
+    if (selectedCommodityType.value === 'yyyp') clearCommoditySelection()
+    return ++yyypListSeq
+  }
+
+  const beginBuffListLoad = () => {
+    buffCommodities.value = []
+    buffHasMore.value = false
+    if (selectedCommodityType.value === 'buff') clearCommoditySelection()
+    return ++buffListSeq
+  }
+
   // 通过行数据搜索悠悠有品
   const handleSearchYYYPByRow = async (row) => {
     
@@ -760,6 +779,14 @@ export function useItemSearch() {
       return
     }
 
+    // 外观、磨损和高级筛选都属于原来的武器，换武器后不能沿用
+    if (row.yyyp_id !== yyypCurrentWeapon.value?.yyyp_id) {
+      yyypExterior.value = ''
+      yyypWearRange.value = ''
+      yyypExtraParams.value = {}
+    }
+
+    const seq = beginYYYPListLoad()
     isSearching.value = true
     searchSource.value = 'yyyp'
     
@@ -790,6 +817,7 @@ export function useItemSearch() {
       
       // 调用悠悠有品商品列表API（使用Spider服务器地址）
       const response = await axios.post(apiUrl, requestData)
+      if (seq !== yyypListSeq) return
       
       
       if (response.data.success) {
@@ -844,6 +872,7 @@ export function useItemSearch() {
       }
       
     } catch (error) {
+      if (seq !== yyypListSeq) return
       console.error('搜索悠悠有品失败 - 完整错误:', error)
       console.error('错误响应:', error.response)
       console.error('错误数据:', error.response?.data)
@@ -851,8 +880,10 @@ export function useItemSearch() {
       const errorMessage = error.response?.data?.message || error.message || '搜索失败，请检查网络连接'
       ElMessage.error(errorMessage)
     } finally {
-      isSearching.value = false
-      searchSource.value = ''
+      if (seq === yyypListSeq) {
+        isSearching.value = false
+        searchSource.value = ''
+      }
     }
   }
 
@@ -863,6 +894,7 @@ export function useItemSearch() {
     }
     
     yyypLoadingMore.value = true
+    const seq = yyypListSeq
     const nextPage = yyypCurrentPage.value + 1
     
     try {
@@ -888,6 +920,7 @@ export function useItemSearch() {
           apiUrl = `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/getCommodityList`
       }
       const response = await axios.post(apiUrl, requestData)
+      if (seq !== yyypListSeq) return
       
       if (response.data.success) {
         const parsedData = response.data.data
@@ -915,6 +948,7 @@ export function useItemSearch() {
         }
       }
     } catch (error) {
+      if (seq !== yyypListSeq) return
       console.error('加载更多失败:', error)
       ElMessage.error('加载更多失败')
     } finally {
@@ -942,6 +976,7 @@ export function useItemSearch() {
     }
     
     buffLoadingMore.value = true
+    const seq = buffListSeq
     const nextPage = buffCurrentPage.value + 1
     
     try {
@@ -954,6 +989,7 @@ export function useItemSearch() {
       
       const apiUrl = apiUrls.buffGetCommodities()
       const response = await axios.post(apiUrl, requestData)
+      if (seq !== buffListSeq) return
       
       if (response.data.success) {
         const parsedData = response.data.data
@@ -978,6 +1014,7 @@ export function useItemSearch() {
         }
       }
     } catch (error) {
+      if (seq !== buffListSeq) return
       console.error('BUFF加载更多失败:', error)
       ElMessage.error('加载更多失败')
     } finally {
@@ -1013,6 +1050,12 @@ export function useItemSearch() {
       return
     }
 
+    // 预售走定金流程，这里只处理普通在售
+    if (commodity.isPreSale === 1 || yyypFilterType.value === 'presale') {
+      ElMessage.warning('预售商品请在列表中点击购买按钮下单')
+      return
+    }
+
     // 步骤1：弹出初步确认框
     try {
       await ElMessageBox.confirm(
@@ -1037,6 +1080,7 @@ export function useItemSearch() {
       duration: 0
     })
 
+    const buySteamId = selectedSteamId.value  // 下单、支付、撤单必须是同一个账号
     let orderNo = null
     let waitPaymentDataNo = null
     let payList = []
@@ -1045,7 +1089,7 @@ export function useItemSearch() {
       const createResponse = await axios.post(
         apiUrls.yyypCreateOrder(),
         {
-          steamId: selectedSteamId.value,
+          steamId: buySteamId,
           commodityId: commodity.id,
           price: commodity.price
         }
@@ -1114,7 +1158,7 @@ export function useItemSearch() {
       if (orderNo) {
         try {
           await axios.post(apiUrls.yyypCancelOrder(), {
-            steamId: selectedSteamId.value,
+            steamId: buySteamId,
             orderNo
           })
           ElMessage.info('已取消订单')
@@ -1125,7 +1169,17 @@ export function useItemSearch() {
       return
     }
 
-    // 步骤4：确认支付
+    // 支付明确失败时撤销刚创建的订单，避免一直占着待支付
+    const cancelUnpaidOrder = async () => {
+      try {
+        const res = await axios.post(apiUrls.yyypCancelOrder(), { steamId: buySteamId, orderNo })
+        if (!res.data.success) throw new Error(res.data.message)
+      } catch {
+        ElMessage.warning(`订单 ${orderNo} 取消失败，请前往悠悠有品APP手动取消`)
+      }
+    }
+
+    // 步骤4：确认支付（支付步骤2创建的订单，不能用 confirmPayment，它会再创建一个新订单）
     const payLoadingMessage = ElMessage({
       message: '正在确认支付...',
       type: 'info',
@@ -1134,10 +1188,11 @@ export function useItemSearch() {
 
     try {
       const payResponse = await axios.post(
-        apiUrls.yyypConfirmPayment(),
+        apiUrls.yyypSubmitPayment(),
         {
-          steamId: selectedSteamId.value,
-          commodityId: commodity.id,
+          steamId: buySteamId,
+          orderNo,
+          waitPaymentDataNo,
           price: commodity.price
         }
       )
@@ -1163,13 +1218,24 @@ export function useItemSearch() {
           '支付失败',
           { confirmButtonText: '知道了', type: 'error' }
         )
+        await cancelUnpaidOrder()
       }
     } catch (error) {
       payLoadingMessage.close()
-      const errorMessage = error.response?.data?.message || error.message || '网络错误'
-      ElMessageBox.alert(`支付失败：${errorMessage}`, '支付失败', {
+      const data = error.response?.data
+      // 没有拿到接口的明确结论（断线、代理超时）或接口说明待确认时，可能已经扣款，不能撤单
+      if (!data?.message || data.paymentUnknown || error.response.status === 502) {
+        ElMessageBox.alert(
+          data?.paymentUnknown ? data.message : `支付结果待确认，请到悠悠有品APP核对订单 ${orderNo}，确认前不要重复购买`,
+          '支付结果待确认',
+          { confirmButtonText: '知道了', type: 'warning' }
+        )
+        return
+      }
+      ElMessageBox.alert(`支付失败：${data.message}`, '支付失败', {
         confirmButtonText: '知道了', type: 'error'
       })
+      await cancelUnpaidOrder()
     }
   }
 
@@ -1915,6 +1981,7 @@ export function useItemSearch() {
 
   // 关闭悠悠有品商品列表，返回搜索结果
   const closeYYYPList = () => {
+    yyypListSeq++
     showYYYPList.value = false
     showSearchResults.value = true
     yyypCommodities.value = []
@@ -2029,6 +2096,7 @@ export function useItemSearch() {
       return
     }
 
+    const seq = beginBuffListLoad()
     isSearching.value = true
     searchSource.value = 'buff'
     
@@ -2045,6 +2113,7 @@ export function useItemSearch() {
       
       // 调用BUFF商品列表API
       const response = await axios.post(apiUrl, requestData)
+      if (seq !== buffListSeq) return
       
       
       if (response.data.success) {
@@ -2094,6 +2163,7 @@ export function useItemSearch() {
       }
       
     } catch (error) {
+      if (seq !== buffListSeq) return
       console.error('搜索BUFF失败 - 完整错误:', error)
       console.error('错误响应:', error.response)
       console.error('错误数据:', error.response?.data)
@@ -2101,8 +2171,10 @@ export function useItemSearch() {
       const errorMessage = error.response?.data?.message || error.message || '搜索失败，请检查网络连接'
       ElMessage.error(errorMessage)
     } finally {
-      isSearching.value = false
-      searchSource.value = ''
+      if (seq === buffListSeq) {
+        isSearching.value = false
+        searchSource.value = ''
+      }
     }
   }
 
@@ -2334,19 +2406,36 @@ export function useItemSearch() {
   }
 
   // 批量购买
+  let batchBuying = false
   const handleBatchBuy = async () => {
+    if (batchBuying) return
     if (selectedCommodities.value.length === 0) {
       ElMessage.warning('请先选择要购买的商品')
       return
     }
+    // BUFF 批量购买尚未实现
+    if (selectedCommodityType.value !== 'yyyp') {
+      ElMessage.warning('BUFF 暂不支持批量购买，请逐件购买')
+      return
+    }
+    if (yyypFilterType.value !== 'on_sale') {
+      ElMessage.warning('批量购买只支持在售商品')
+      return
+    }
+
+    // 确认框里展示的商品和账号就是最终购买的，执行中不再读页面状态
+    const items = [...selectedCommodities.value]
+    const steamId = selectedSteamId.value
+    batchBuying = true
+    let loading = null
     
-    const totalPrice = selectedCommodities.value.reduce((sum, item) => {
+    const totalPrice = items.reduce((sum, item) => {
       return sum + parseFloat(item.price || 0)
     }, 0)
     
     try {
       await ElMessageBox.confirm(
-        `确定要批量购买 ${selectedCommodities.value.length} 件商品吗？\n总价: ¥${totalPrice.toFixed(2)}\n\n购买将自动执行，无需再次确认。`,
+        `确定要批量购买 ${items.length} 件商品吗？\n总价: ¥${totalPrice.toFixed(2)}\n\n购买将自动执行，无需再次确认。`,
         '批量购买确认',
         {
           confirmButtonText: '确定购买',
@@ -2356,87 +2445,84 @@ export function useItemSearch() {
       )
       
       // 显示批量购买进度
-      const loadingMessage = ElMessage({
-        message: `正在批量购买 0/${selectedCommodities.value.length} 件商品...`,
-        type: 'info',
-        duration: 0,
-        customClass: 'batch-buy-loading-message'
+      loading = ElLoading.service({
+        lock: true,
+        text: `正在批量购买 0/${items.length} 件商品...`,
+        background: 'rgba(0, 0, 0, 0.7)'
       })
       
       let successCount = 0
       let failCount = 0
+      let boughtAmount = 0
+      let stopMessage = ''  // 需要停止后续购买的原因
       const failedItems = []
       
       // 执行批量购买
-      if (selectedCommodityType.value === 'buff') {
-        for (let i = 0; i < selectedCommodities.value.length; i++) {
-          const item = selectedCommodities.value[i]
-          loadingMessage.message = `正在购买 ${i + 1}/${selectedCommodities.value.length} 件商品...\n${item.commodityName || item.name || '商品'}`
-          
-          try {
-            // BUFF购买逻辑（暂未实现）
-            // TODO: 实现BUFF购买
-            successCount++
-          } catch (error) {
-            console.error('购买失败:', error)
-            failCount++
-            failedItems.push(item.commodityName || item.name || '未知商品')
-          }
-          
-          // 添加延迟避免请求过快
-          if (i < selectedCommodities.value.length - 1) {
-            await new Promise(resolve => setTimeout(resolve, 500))
-          }
-        }
-      } else if (selectedCommodityType.value === 'yyyp') {
-        for (let i = 0; i < selectedCommodities.value.length; i++) {
-          const item = selectedCommodities.value[i]
-          loadingMessage.message = `正在购买 ${i + 1}/${selectedCommodities.value.length} 件商品...\n${item.commodityName || '商品'}`
-          
-          try {
-            // 静默购买悠悠有品商品
-            const requestData = {
-              steamId: selectedSteamId.value,
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]
+        loading.setText(`正在购买 ${i + 1}/${items.length} 件商品... ${item.commodityName || '商品'}`)
+        
+        try {
+          // 静默购买悠悠有品商品
+          const response = await axios.post(
+            `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/buyCommodity`,
+            {
+              steamId,
               commodityId: item.id,
               buyQuantity: 1,
               price: item.price,
               autoConfirmPayment: true,
               pollPayment: true
             }
-            
-            const response = await axios.post(
-              `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/buyCommodity`,
-              requestData
-            )
-            
-            if (response.data.success) {
-              successCount++
-            } else {
-              failCount++
-              failedItems.push(item.commodityName || '未知商品')
-              console.error(`购买失败 [${i + 1}/${selectedCommodities.value.length}]:`, response.data.message)
-            }
-          } catch (error) {
-            console.error('购买失败:', error)
+          )
+          
+          if (response.data.success) {
+            successCount++
+            boughtAmount += parseFloat(item.price || 0)
+          } else {
             failCount++
             failedItems.push(item.commodityName || '未知商品')
+            console.error(`购买失败 [${i + 1}/${items.length}]:`, response.data.message)
+            if (response.data.insufficient_balance) {
+              stopMessage = response.data.message || '余额不足'
+              break
+            }
           }
-          
-          // 添加延迟避免请求过快
-          if (i < selectedCommodities.value.length - 1) {
-            await new Promise(resolve => setTimeout(resolve, 500))
+        } catch (error) {
+          console.error('购买失败:', error)
+          const data = error.response?.data
+          if (!data?.message || data.paymentUnknown || error.response.status === 502) {
+            // 可能已经扣款：停止后续购买，让用户先核对
+            stopMessage = data?.paymentUnknown
+              ? data.message
+              : `「${item.commodityName || '商品'}」支付结果待确认，请到悠悠有品APP核对，确认前不要重复购买`
+            break
           }
+          failCount++
+          failedItems.push(item.commodityName || '未知商品')
+          if (data.insufficient_balance) {
+            stopMessage = data.message
+            break
+          }
+        }
+        
+        // 添加延迟避免请求过快
+        if (i < items.length - 1) {
+          await new Promise(resolve => setTimeout(resolve, 500))
         }
       }
       
-      loadingMessage.close()
+      loading.close()
       
       // 显示批量购买结果
       let resultMessage = `批量购买完成！\n\n`
       resultMessage += `成功：${successCount} 件\n`
       resultMessage += `失败：${failCount} 件\n`
-      resultMessage += `总价：¥${totalPrice.toFixed(2)}`
+      resultMessage += `成功商品总价：¥${boughtAmount.toFixed(2)}`
       
+      if (stopMessage) {
+        resultMessage += `\n\n${stopMessage}\n已停止购买剩余商品。`
+      }
       if (failedItems.length > 0) {
         resultMessage += `\n\n失败商品：\n${failedItems.slice(0, 5).join('\n')}`
         if (failedItems.length > 5) {
@@ -2463,10 +2549,8 @@ export function useItemSearch() {
       // 如果有成功购买的商品，自动刷新列表
       if (successCount > 0) {
         setTimeout(async () => {
-          if (selectedCommodityType.value === 'yyyp' && yyypCurrentWeapon.value) {
+          if (yyypCurrentWeapon.value) {
             await handleRefreshYYYP()
-          } else if (selectedCommodityType.value === 'buff' && buffCurrentWeapon.value) {
-            await handleRefreshBuff()
           }
         }, 1000) // 延迟1秒刷新，确保后端数据已更新
       }
@@ -2476,6 +2560,9 @@ export function useItemSearch() {
         console.error('批量购买失败:', e)
         ElMessage.error('批量购买失败: ' + (e.message || '未知错误'))
       }
+    } finally {
+      loading?.close()
+      batchBuying = false
     }
   }
 
@@ -2649,8 +2736,10 @@ export function useItemSearch() {
     }
 
     // 重新加载商品列表（在售/在租均用 buildYYYPListRequest，以便点击外观 bar 时列表按选中外观的 templateId 切换）
+    const seq = beginYYYPListLoad()
     try {
       isSearching.value = true
+      searchSource.value = 'yyyp'
 
       const requestData = (filterType === 'on_sale' || filterType === 'on_lease')
         ? buildYYYPListRequest(yyypCurrentWeapon.value.yyyp_id, 1, 50)
@@ -2680,6 +2769,7 @@ export function useItemSearch() {
           apiUrl = `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/getCommodityList`
       }
       const response = await axios.post(apiUrl, requestData)
+      if (seq !== yyypListSeq) return
 
       if (response.data.success) {
         const parsedData = response.data.data
@@ -2723,10 +2813,14 @@ export function useItemSearch() {
         ElMessage.error(response.data.message || '获取数据失败')
       }
     } catch (error) {
+      if (seq !== yyypListSeq) return
       console.error('切换筛选类型失败:', error)
       ElMessage.error(error.response?.data?.message || '切换筛选类型失败')
     } finally {
-      isSearching.value = false
+      if (seq === yyypListSeq) {
+        isSearching.value = false
+        searchSource.value = ''
+      }
     }
   }
 

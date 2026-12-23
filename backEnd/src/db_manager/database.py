@@ -423,10 +423,15 @@ class DatabaseManager:
         self._load_backend_config()
         self._setup_database()
 
-    def apply_backend(self, db_type: str, mysql_config: Dict[str, Any] = None):
+    def mysql_unavailable(self) -> bool:
+        """引导配置要求使用 MySQL，但因连接失败当前落在 SQLite 上"""
+        return self._mysql_connect_failed
+
+    def apply_backend(self, db_type: str, mysql_config: Dict[str, Any] = None, allow_fallback: bool = True):
         """
         直接切换当前进程使用的后端（不写入引导配置）。
         供数据库迁移时临时把单例指向目标库使用。
+        allow_fallback=False：连接失败也保持指向 MySQL（之后的查询会报错并自动重连），不落到 SQLite。
         """
         self._close_local_mysql()
         self.db_type = db_type if db_type in ('sqlite', 'mysql') else 'sqlite'
@@ -439,10 +444,11 @@ class DatabaseManager:
                 'database': mysql_config.get('database', ''),
             }
             self.mysql_database = self.mysql_config['database']
-        self._setup_database()
+        self._setup_database(allow_fallback)
 
-    def _setup_database(self):
+    def _setup_database(self, allow_fallback: bool = True):
         """初始化后端连接（SQLite 设置 PRAGMA；MySQL 校验连通性）"""
+        self._mysql_connect_failed = False
         if self.db_type == 'mysql':
             try:
                 conn = self._get_mysql_conn()
@@ -450,9 +456,14 @@ class DatabaseManager:
                 cur.execute("SELECT 1")
                 cur.fetchall()
             except Exception as e:
-                print(f"MySQL 连接失败，回退到 SQLite: {e}")
+                if not allow_fallback:
+                    print(f"MySQL 连接失败，等待恢复后自动重连: {e}")
+                    return
+                # 调用方必须检查 db_type / mysql_unavailable()，不能就这样当 SQLite 用下去
+                print(f"MySQL 连接失败: {e}")
                 self.db_type = 'sqlite'
                 self._setup_database()
+                self._mysql_connect_failed = True
             return
         with self.get_connection() as conn:
             # journal_mode=WAL 写进数据库文件，一次即可；其余连接级 PRAGMA 在 _get_sqlite_conn 中每条连接设置
@@ -507,6 +518,7 @@ class DatabaseManager:
                 self._local.mysql_conn = None
         self._sweep_dead_conns()
         import pymysql
+        from pymysql.constants import CLIENT
         conn = pymysql.connect(
             host=self.mysql_config['host'],
             port=self.mysql_config['port'],
@@ -516,6 +528,8 @@ class DatabaseManager:
             charset='utf8mb4',
             autocommit=False,
             connect_timeout=10,
+            # UPDATE 返回「匹配行数」而不是「实际改变行数」，与 SQLite 一致；否则值没变会被当成更新失败
+            client_flag=CLIENT.FOUND_ROWS,
             # 宽松模式：贴近 SQLite 的弱类型行为，避免严格模式下的写入报错
             sql_mode='NO_ENGINE_SUBSTITUTION',
         )
@@ -948,6 +962,9 @@ class DatabaseManager:
                             parts.append(f"`{col}`({_MYSQL_INDEX_PREFIX})")
                         else:
                             parts.append(f"`{col}`")
+                    print(f"正在为表 {table_name} 创建索引 {idx_name}（数据量大时需要一些时间）...")
+                    # 表被别的会话占用时默认要等一年，限制等待时间，避免卡住启动
+                    self.execute_update("SET SESSION lock_wait_timeout = 60")
                     self.execute_update(f"CREATE {unique}INDEX `{idx_name}` "
                                         f"ON `{table_name}` ({', '.join(parts)})")
                 else:
@@ -958,6 +975,29 @@ class DatabaseManager:
                 ok, err = False, str(e)
                 self.last_error = err
         return ok, err
+
+    def ensure_autoincrement(self, table_name: str, column_name: str):
+        """
+        MySQL：旧版建表时漏掉 AUTO_INCREMENT 的自增主键补上（否则不带主键的 INSERT 全部落成 0，第二条起主键冲突）。
+        SQLite 的 INTEGER PRIMARY KEY 本身就自增，不需要处理。失败时抛异常，由调用方记录警告。
+        """
+        if self.db_type != 'mysql':
+            return
+        rows = self.execute_query(
+            "SELECT extra FROM information_schema.columns "
+            "WHERE table_schema=? AND table_name=? AND column_name=?",
+            (self.mysql_database, table_name, column_name))
+        if not rows or 'auto_increment' in str(rows[0][0] or '').lower():
+            return
+        print(f"正在为表 {table_name} 的主键 {column_name} 补上自增属性...")
+        self.execute_update("SET SESSION lock_wait_timeout = 60")
+        # 已有的 id=0 那一行原样保留，不让 ALTER 重新编号
+        self.execute_update("SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION,NO_AUTO_VALUE_ON_ZERO'")
+        try:
+            self.execute_update(
+                f"ALTER TABLE `{table_name}` MODIFY COLUMN `{column_name}` BIGINT NOT NULL AUTO_INCREMENT")
+        finally:
+            self.execute_update("SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION'")
 
     @staticmethod
     def _mysql_default(default) -> str:

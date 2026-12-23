@@ -1,7 +1,7 @@
-import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import axios from 'axios'
 import { API_CONFIG, apiUrls } from '@/config/api.js'
-import * as echarts from 'echarts'
+import * as echarts from '@/utils/echarts'
 import { getDeviceType, applyDeviceClass, watchDeviceType } from '@/utils/deviceDetect.js'
 import { buffNetPrice } from '@/utils/platformFee.js'
 
@@ -87,39 +87,47 @@ export function useHome() {
   // 饰品列表相关
   const itemListVisible = ref(false)
   const selectedRange = ref('')
-  const filteredItems = ref([])
-  const displayedItems = ref([])
-  const allInventoryData = ref([])
-  const allComponentsData = ref([])
-  const allBuyData = ref([])
-  const allSellData = ref([])
-  // 投资组合分析用的全量数据（不受各饼图账号筛选影响）
-  const analyticsInventory = ref([])
-  const analyticsComponents = ref([])
-  const analyticsBuy = ref([])
-  const analyticsSell = ref([])
+  const filteredItems = shallowRef([])
+  const displayedItems = shallowRef([])
+  // 全量数据（投资组合分析直接使用，不受各饼图账号筛选影响）。数据量大且只整体替换，用 shallowRef 避免深层代理
+  const analyticsInventory = shallowRef([])
+  const analyticsComponents = shallowRef([])
+  const analyticsBuy = shallowRef([])
+  const analyticsSell = shallowRef([])
+  // 各饼图当前账号的数据：直接从全量数据筛选，切换账号不再请求
+  const filterByAccount = (list, steamId) => (
+    !steamId || steamId === 'all' ? list : list.filter(item => item.data_user === steamId)
+  )
+  const allInventoryData = computed(() => filterByAccount(analyticsInventory.value, selectedInventorySteamId.value))
+  const allComponentsData = computed(() => filterByAccount(analyticsComponents.value, selectedComponentSteamId.value))
+  const allBuyData = computed(() => filterByAccount(analyticsBuy.value, selectedBuySteamId.value))
+  const allSellData = computed(() => filterByAccount(analyticsSell.value, selectedSellSteamId.value))
+  // 加载失败的数据名称，页面据此提示，避免把 0 当成真实资产
+  const failedLoads = ref([])
+  let pendingFailures = []
+  const retrying = ref(false)
   const dialogScrollRef = ref(null)
   const loadingMore = ref(false)
   const pageSize = 50
   const currentDisplayPage = ref(1)
 
   // 图表统计数据
-  const inventoryChartStats = ref({
-    totalCount: 0,
-    totalValue: '0.00'
-  })
-  const componentChartStats = ref({
-    totalCount: 0,
-    totalValue: '0.00'
-  })
-  const buyChartStats = ref({
-    totalCount: 0,
-    totalValue: '0.00'
-  })
-  const sellChartStats = ref({
-    totalCount: 0,
-    totalValue: '0.00'
-  })
+  const chartStats = (list, priceKey) => {
+    let totalValue = 0
+    list.forEach(item => {
+      if (item[priceKey]) {
+        const price = parseFloat(item[priceKey])
+        if (!isNaN(price)) {
+          totalValue += price
+        }
+      }
+    })
+    return { totalCount: list.length, totalValue: totalValue.toFixed(2) }
+  }
+  const inventoryChartStats = computed(() => chartStats(allInventoryData.value, 'buy_price'))
+  const componentChartStats = computed(() => chartStats(allComponentsData.value, 'buy_price'))
+  const buyChartStats = computed(() => chartStats(allBuyData.value, 'buy_price'))
+  const sellChartStats = computed(() => chartStats(allSellData.value, 'sell_price'))
 
   // 加载购买统计数据
   const loadBuyStats = async () => {
@@ -174,325 +182,123 @@ export function useHome() {
     }
   }
 
-  // 加载库存统计数据
-  const loadInventoryStats = async (steamId = null) => {
+  // 请求一份全量数据；失败时记录名称并返回 null（保留已有数据）
+  const fetchAll = async (name, url) => {
     try {
-      let inventoryData = []
-      
-      if (!steamId || steamId === 'all') {
-        // 使用新的API获取所有数据
-        const response = await axios.get(apiUrls.homeInventoryAll())
-        if (response.data.success) {
-          inventoryData = response.data.data
-        }
-      } else {
-        // 获取指定Steam ID的数据
-        const response = await axios.get(
-          apiUrls.homeInventoryBySteamId(steamId),
-          {
-            params: {
-              limit: 999999,
-              offset: 0
-            }
-          }
-        )
-        if (response.data.success) {
-          inventoryData = response.data.data
-        }
+      const response = await axios.get(url)
+      if (response.data.success) {
+        return response.data.data
       }
-      
-      // 根据选择的Steam ID过滤数据
-      if (steamId && steamId !== 'all') {
-        inventoryData = inventoryData.filter(item => item.data_user === steamId)
-      }
-      
-      allInventoryData.value = inventoryData // 保存完整数据用于后续筛选
-      if (!steamId || steamId === 'all') analyticsInventory.value = inventoryData
-      
-      // 计算统计数据（仅在加载全部数据时更新顶部统计卡片）
-      if (!steamId || steamId === 'all') {
-        let totalCount = inventoryData.length
-        let buy_total = 0
-        let yyyp_total = 0
-        let buff_total = 0
-        let buff_total_after_fee = 0
-        let steam_total = 0
-        
-        inventoryData.forEach(item => {
-          if (item.buy_price) {
-            const price = parseFloat(item.buy_price)
-            if (!isNaN(price)) {
-              buy_total += price
-            }
-          }
-          if (item.yyyp_price) {
-            const price = parseFloat(item.yyyp_price)
-            if (!isNaN(price)) {
-              yyyp_total += price
-            }
-          }
-          if (item.buff_price) {
-            const price = parseFloat(item.buff_price)
-            if (!isNaN(price)) {
-              buff_total += price
-              buff_total_after_fee += buffNetPrice(price)
-            }
-          }
-          if (item.steam_price) {
-            const price = parseFloat(item.steam_price)
-            if (!isNaN(price)) {
-              steam_total += price
-            }
-          }
-        })
-        
-        inventoryStats.value = {
-          totalCount: totalCount,
-          total_price: buy_total.toFixed(2),
-          yyyp_price: yyyp_total.toFixed(2),
-          yyyp_diff: (yyyp_total - buy_total).toFixed(2),
-          buff_price: buff_total_after_fee.toFixed(2),
-          buff_diff: (buff_total_after_fee - buy_total).toFixed(2),
-          steam_price: steam_total.toFixed(2),
-          steam_diff: (steam_total - buy_total).toFixed(2)
-        }
-      }
-
-      // 加载价格区间分析图表
-      await loadInventoryChart(inventoryData)
-      
-      // 计算图表统计数据
-      let totalCount = inventoryData.length
-      let totalValue = 0
-      inventoryData.forEach(item => {
-        if (item.buy_price) {
-          const price = parseFloat(item.buy_price)
-          if (!isNaN(price)) {
-            totalValue += price
-          }
-        }
-      })
-      inventoryChartStats.value = {
-        totalCount: totalCount,
-        totalValue: totalValue.toFixed(2)
-      }
+      console.error(`加载${name}失败:`, response.data.message)
     } catch (error) {
-      console.error('加载库存统计失败:', error)
-      // 保持默认值
-      if (!steamId || steamId === 'all') {
-        inventoryStats.value = {
-          totalCount: 0,
-          total_price: '0.00',
-          yyyp_price: '0.00',
-          yyyp_diff: '0.00',
-          buff_price: '0.00',
-          buff_diff: '0.00',
-          steam_price: '0.00',
-          steam_diff: '0.00'
+      console.error(`加载${name}失败:`, error)
+    }
+    pendingFailures.push(name)
+    return null
+  }
+
+  // 加载库存数据，并计算顶部统计卡片
+  const loadInventoryStats = async () => {
+    const inventoryData = await fetchAll('库存', apiUrls.homeInventoryAll())
+    if (!inventoryData) return
+    analyticsInventory.value = inventoryData
+
+    let totalCount = inventoryData.length
+    let buy_total = 0
+    let yyyp_total = 0
+    let buff_total = 0
+    let buff_total_after_fee = 0
+    let steam_total = 0
+    
+    inventoryData.forEach(item => {
+      if (item.buy_price) {
+        const price = parseFloat(item.buy_price)
+        if (!isNaN(price)) {
+          buy_total += price
         }
       }
-      inventoryChartStats.value = {
-        totalCount: 0,
-        totalValue: '0.00'
+      if (item.yyyp_price) {
+        const price = parseFloat(item.yyyp_price)
+        if (!isNaN(price)) {
+          yyyp_total += price
+        }
       }
+      if (item.buff_price) {
+        const price = parseFloat(item.buff_price)
+        if (!isNaN(price)) {
+          buff_total += price
+          buff_total_after_fee += buffNetPrice(price)
+        }
+      }
+      if (item.steam_price) {
+        const price = parseFloat(item.steam_price)
+        if (!isNaN(price)) {
+          steam_total += price
+        }
+      }
+    })
+    
+    inventoryStats.value = {
+      totalCount: totalCount,
+      total_price: buy_total.toFixed(2),
+      yyyp_price: yyyp_total.toFixed(2),
+      yyyp_diff: (yyyp_total - buy_total).toFixed(2),
+      buff_price: buff_total_after_fee.toFixed(2),
+      buff_diff: (buff_total_after_fee - buy_total).toFixed(2),
+      steam_price: steam_total.toFixed(2),
+      steam_diff: (steam_total - buy_total).toFixed(2)
     }
   }
 
-  // 加载库存组件统计数据
-  const loadComponentsStats = async (steamId = null) => {
-    try {
-      let componentsData = []
+  // 加载库存组件数据，并计算顶部统计卡片
+  const loadComponentsStats = async () => {
+    const componentsData = await fetchAll('库存组件', apiUrls.homeComponentsAll())
+    if (!componentsData) return
+    analyticsComponents.value = componentsData
 
-      if (!steamId || steamId === 'all') {
-        // 使用新的API获取所有数据
-        const response = await axios.get(apiUrls.homeComponentsAll())
-        if (response.data.success) {
-          componentsData = response.data.data
-        }
-      } else {
-        // 获取指定Steam ID的数据
-        const response = await axios.get(
-          apiUrls.homeComponentsBySteamId(steamId),
-          {
-            params: {
-              search: '',
-              page: 1,
-              page_size: 999999
-            }
-          }
-        )
-        if (response.data.success) {
-          componentsData = response.data.data
+    let yyyp_total = 0
+    let buff_total = 0
+    let steam_total = 0
+
+    componentsData.forEach(item => {
+      if (item.yyyp_price) {
+        const price = parseFloat(item.yyyp_price)
+        if (!isNaN(price)) {
+          yyyp_total += price
         }
       }
-
-      // 根据选择的Steam ID过滤数据
-      if (steamId && steamId !== 'all') {
-        componentsData = componentsData.filter(item => item.data_user === steamId)
-      }
-
-      allComponentsData.value = componentsData // 保存完整数据用于后续筛选
-      if (!steamId || steamId === 'all') analyticsComponents.value = componentsData
-
-      // 加载库存组件价格区间分析图表
-      await loadComponentChart(componentsData)
-
-      // 计算图表统计数据
-      let totalCount = componentsData.length
-      let totalValue = 0
-      componentsData.forEach(item => {
-        if (item.buy_price) {
-          const price = parseFloat(item.buy_price)
-          if (!isNaN(price)) {
-            totalValue += price
-          }
-        }
-      })
-      componentChartStats.value = {
-        totalCount: totalCount,
-        totalValue: totalValue.toFixed(2)
-      }
-
-      // 更新顶部统计卡片的组件数量和价格（仅在加载全部数据时）
-      if (!steamId || steamId === 'all') {
-        let yyyp_total = 0
-        let buff_total = 0
-        let steam_total = 0
-
-        componentsData.forEach(item => {
-          if (item.yyyp_price) {
-            const price = parseFloat(item.yyyp_price)
-            if (!isNaN(price)) {
-              yyyp_total += price
-            }
-          }
-          if (item.buff_price) {
-            const price = parseFloat(item.buff_price)
-            if (!isNaN(price)) {
-              buff_total += buffNetPrice(price) // 扣 BUFF 手续费后的实收
-            }
-          }
-          if (item.steam_price) {
-            const price = parseFloat(item.steam_price)
-            if (!isNaN(price)) {
-              steam_total += price
-            }
-          }
-        })
-
-        componentStats.value = {
-          totalCount: totalCount,
-          yyyp_price: yyyp_total.toFixed(2),
-          buff_price: buff_total.toFixed(2),
-          steam_price: steam_total.toFixed(2)
+      if (item.buff_price) {
+        const price = parseFloat(item.buff_price)
+        if (!isNaN(price)) {
+          buff_total += buffNetPrice(price) // 扣 BUFF 手续费后的实收
         }
       }
-    } catch (error) {
-      console.error('加载库存组件统计失败:', error)
-      // 保持默认值
-      if (!steamId || steamId === 'all') {
-        componentStats.value = {
-          totalCount: 0,
-          yyyp_price: '0.00',
-          buff_price: '0.00',
-          steam_price: '0.00'
+      if (item.steam_price) {
+        const price = parseFloat(item.steam_price)
+        if (!isNaN(price)) {
+          steam_total += price
         }
       }
-      componentChartStats.value = {
-        totalCount: 0,
-        totalValue: '0.00'
-      }
+    })
+
+    componentStats.value = {
+      totalCount: componentsData.length,
+      yyyp_price: yyyp_total.toFixed(2),
+      buff_price: buff_total.toFixed(2),
+      steam_price: steam_total.toFixed(2)
     }
   }
 
-  // 加载购入列表图表数据
-  const loadBuyChartData = async (steamId = null) => {
-    try {
-      let buyData = []
-      
-      if (!steamId || steamId === 'all') {
-        // 使用新的API获取所有数据
-        const response = await axios.get(apiUrls.homeBuyAll())
-        if (response.data.success) {
-          buyData = response.data.data
-        }
-      } else {
-        // 获取指定Steam ID的数据 - 需要从全部数据中过滤
-        const response = await axios.get(apiUrls.homeBuyAll())
-        if (response.data.success) {
-          buyData = response.data.data.filter(item => item.data_user === steamId)
-        }
-      }
-      
-      allBuyData.value = buyData // 保存完整数据用于后续筛选
-      if (!steamId || steamId === 'all') analyticsBuy.value = buyData
-      
-      // 加载购入价格区间分析图表
-      await loadBuyChart(buyData)
-      
-      // 计算图表统计数据
-      let totalCount = buyData.length
-      let totalValue = 0
-      buyData.forEach(item => {
-        if (item.buy_price) {
-          const price = parseFloat(item.buy_price)
-          if (!isNaN(price)) {
-            totalValue += price
-          }
-        }
-      })
-      buyChartStats.value = {
-        totalCount: totalCount,
-        totalValue: totalValue.toFixed(2)
-      }
-    } catch (error) {
-      console.error('加载购入数据失败:', error)
-    }
+  // 加载购入数据
+  const loadBuyChartData = async () => {
+    const buyData = await fetchAll('购入记录', apiUrls.homeBuyAll())
+    if (buyData) analyticsBuy.value = buyData
   }
 
-  // 加载出售列表图表数据
-  const loadSellChartData = async (steamId = null) => {
-    try {
-      let sellData = []
-      
-      if (!steamId || steamId === 'all') {
-        // 使用新的API获取所有数据
-        const response = await axios.get(apiUrls.homeSellAll())
-        if (response.data.success) {
-          sellData = response.data.data
-        }
-      } else {
-        // 获取指定Steam ID的数据 - 需要从全部数据中过滤
-        const response = await axios.get(apiUrls.homeSellAll())
-        if (response.data.success) {
-          sellData = response.data.data.filter(item => item.data_user === steamId)
-        }
-      }
-      
-      allSellData.value = sellData // 保存完整数据用于后续筛选
-      if (!steamId || steamId === 'all') analyticsSell.value = sellData
-      
-      // 加载出售价格区间分析图表
-      await loadSellChart(sellData)
-      
-      // 计算图表统计数据
-      let totalCount = sellData.length
-      let totalValue = 0
-      sellData.forEach(item => {
-        if (item.sell_price) {
-          const price = parseFloat(item.sell_price)
-          if (!isNaN(price)) {
-            totalValue += price
-          }
-        }
-      })
-      sellChartStats.value = {
-        totalCount: totalCount,
-        totalValue: totalValue.toFixed(2)
-      }
-    } catch (error) {
-      console.error('加载出售数据失败:', error)
-    }
+  // 加载出售数据
+  const loadSellChartData = async () => {
+    const sellData = await fetchAll('出售记录', apiUrls.homeSellAll())
+    if (sellData) analyticsSell.value = sellData
   }
 
   // ========== 价格区间饼图（库存 / 组件 / 购入 / 出售共用） ==========
@@ -789,10 +595,10 @@ export function useHome() {
 
   // 加载所有统计数据
   const loadAllStats = async () => {
-    await loadSteamIdList()
-
-    // 并行加载所有数据
+    pendingFailures = []
+    // 并行加载所有数据（下面几项都不依赖 Steam ID 列表，不必等它先返回）
     await Promise.all([
+      loadSteamIdList(),
       loadBuyStats(),
       // loadSellStats(),  // 已停用：后端接口不再需要
       loadInventoryStats(),
@@ -800,50 +606,29 @@ export function useHome() {
       loadBuyChartData(),
       loadSellChartData()
     ])
+    failedLoads.value = pendingFailures
 
-    // 确保 DOM 已更新后，若图表容器就绪但未绘制（首次加载时 ref 可能尚未绑定），用已有数据重绘
+    // 没有数据的图表也画出空图
     await nextTick()
-    if (inventoryChartRef.value && !inventoryChart && allInventoryData.value.length >= 0) {
-      await loadInventoryChart(allInventoryData.value)
-    }
-    if (componentChartRef.value && !componentChart && allComponentsData.value.length >= 0) {
-      await loadComponentChart(allComponentsData.value)
-    }
-    if (buyChartRef.value && !buyChart && allBuyData.value.length >= 0) {
-      await loadBuyChart(allBuyData.value)
-    }
-    if (sellChartRef.value && !sellChart && allSellData.value.length >= 0) {
-      await loadSellChart(allSellData.value)
-    }
+    if (!inventoryChart) await loadInventoryChart(allInventoryData.value)
+    if (!componentChart) await loadComponentChart(allComponentsData.value)
+    if (!buyChart) await loadBuyChart(allBuyData.value)
+    if (!sellChart) await loadSellChart(allSellData.value)
+  }
 
-    // 初始化 ResizeObserver
-    await nextTick()
-    initResizeObserver()
+  // 重试加载失败的数据
+  const retryLoad = async () => {
+    retrying.value = true
+    try {
+      await loadAllStats()
+    } finally {
+      retrying.value = false
+    }
   }
 
   // 处理数据源切换
   const handleDataSourceChange = async () => {
     // 数据源切换时不需要重新加载，因为数据已经加载过了
-  }
-
-  // 处理库存图表Steam ID切换
-  const handleInventorySteamIdChange = async () => {
-    await loadInventoryStats(selectedInventorySteamId.value)
-  }
-
-  // 处理组件图表Steam ID切换
-  const handleComponentSteamIdChange = async () => {
-    await loadComponentsStats(selectedComponentSteamId.value)
-  }
-
-  // 处理购入图表Steam ID切换
-  const handleBuySteamIdChange = async () => {
-    await loadBuyChartData(selectedBuySteamId.value)
-  }
-
-  // 处理出售图表Steam ID切换
-  const handleSellSteamIdChange = async () => {
-    await loadSellChartData(selectedSellSteamId.value)
   }
 
   // 计算是否还有更多数据
@@ -896,6 +681,7 @@ export function useHome() {
 
   // 设备类型监听取消函数
   let unwatchDevice = null
+  let unmounted = false
 
   onMounted(async () => {
     // 应用设备类型类到 body
@@ -912,10 +698,18 @@ export function useHome() {
 
     // 等待 DOM 与 ref 就绪后再加载数据，避免图表容器未挂载时绘制失败
     await nextTick()
-    await loadAllStats()
-    // 监听窗口大小变化
+    if (unmounted) return
+    // 监听窗口与图表容器大小变化（在加载数据之前注册，避免加载期间离开页面后才注册、无人移除）
     window.addEventListener('resize', handleResize)
+    initResizeObserver()
+    await loadAllStats()
   })
+
+  // 数据加载完成或切换账号后重绘对应图表
+  watch(allInventoryData, loadInventoryChart)
+  watch(allComponentsData, loadComponentChart)
+  watch(allBuyData, loadBuyChart)
+  watch(allSellData, loadSellChart)
 
   // 监听图表模式切换
   watch(inventoryChartMode, () => {
@@ -943,6 +737,7 @@ export function useHome() {
   })
 
   onUnmounted(() => {
+    unmounted = true
     // 移除 window resize 监听
     window.removeEventListener('resize', handleResize)
 
@@ -1057,10 +852,9 @@ export function useHome() {
     analyticsBuy,
     analyticsSell,
     handleDataSourceChange,
-    handleInventorySteamIdChange,
-    handleComponentSteamIdChange,
-    handleBuySteamIdChange,
-    handleSellSteamIdChange,
+    failedLoads,
+    retrying,
+    retryLoad,
     handleDialogScroll,
     getItemTitle,
     getWeaponImage,

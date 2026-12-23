@@ -207,7 +207,7 @@ export function useSourceAutomation(dataSources) {
       ElMessage.error('创建失败: ' + (response.data.message || '未知错误'))
     } catch (error) {
       console.error('创建自动化失败:', error)
-      ElMessage.error('创建失败: ' + error.message)
+      ElMessage.error('创建失败: ' + (error.response?.data?.message || error.message))
     }
     return false
   }
@@ -265,11 +265,13 @@ export function useSourceAutomation(dataSources) {
   // 修改已创建任务的配置（修改即生效）
   const updateTaskConfig = async (task, patch, successMsg) => {
     const newConfig = { ...task.config, ...patch }
+    // 上次执行结果由后端写入，不随配置提交，避免用旧值覆盖
+    const { lastStatus, lastError, failCount, ...submitConfig } = newConfig
     try {
       const response = await axios.put(apiUrls.autoManagerUpdateTask(task.id), {
         taskName: task.taskName,
         automateType: task.automateType,
-        config: newConfig
+        config: submitConfig
       })
       if (response.data.success) {
         task.config = newConfig
@@ -280,7 +282,7 @@ export function useSourceAutomation(dataSources) {
       ElMessage.error('更新失败: ' + (response.data.message || '未知错误'))
     } catch (error) {
       console.error('更新任务配置失败:', error)
-      ElMessage.error('更新失败: ' + error.message)
+      ElMessage.error('更新失败: ' + (error.response?.data?.message || error.message))
     }
   }
 
@@ -295,9 +297,11 @@ export function useSourceAutomation(dataSources) {
 
   // 每 5 秒刷新任务状态
   let refreshTimer = null
-  onMounted(async () => {
-    await Promise.all([loadSearchConfigs(), loadTasks()])
+  onMounted(() => {
+    // 先建定时器再请求：若放在 await 之后，请求返回前离开页面会留下无人清理的定时器
     refreshTimer = setInterval(loadTasks, 5000)
+    loadSearchConfigs()
+    loadTasks()
   })
   onUnmounted(() => {
     if (refreshTimer) clearInterval(refreshTimer)

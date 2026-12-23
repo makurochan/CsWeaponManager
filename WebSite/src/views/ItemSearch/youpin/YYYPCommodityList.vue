@@ -650,6 +650,8 @@
       title="确认购买"
       width="600px"
       :close-on-click-modal="false"
+      :show-close="!buyingOnSale"
+      :close-on-press-escape="!buyingOnSale"
       class="yyyp-onsale-buy-dialog"
       @close="cancelOnSaleOrder"
     >
@@ -739,7 +741,7 @@
 
       <template #footer>
         <span class="dialog-footer">
-          <el-button @click="cancelOnSaleOrder">取消订单</el-button>
+          <el-button :disabled="buyingOnSale" @click="cancelOnSaleOrder">取消订单</el-button>
           <el-button
             type="primary"
             :loading="buyingOnSale"

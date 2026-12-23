@@ -20,7 +20,7 @@ class UserInventoryMiningModel(BaseModel):
             'id': {
                 'type': 'INTEGER',
                 'primary_key': True,
-                'auto_increment': True,
+                'autoincrement': True,
                 'not_null': True,
                 'comment': '自增主键'
             },

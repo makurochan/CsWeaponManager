@@ -637,7 +637,7 @@ class WeaponClassIDModel(BaseModel):
                                         ([steam_hash_name], [market_listing_item_name], [weapon_type], [weapon_name],
                                          [item_name], [float_range], [Rarity], [icon_url], [icon_from], [classid], [instanceid])
                                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'''
-                        affected_rows = db.execute_insert(sql_insert, (
+                        affected_rows = db.execute_update(sql_insert, (
                             data_hash_name, market_listing_item_name, weapon_type, weapon_name,
                             item_name, float_range, rarity, icon_url, icon_from, classid, instanceid
                         ))
@@ -726,7 +726,7 @@ class WeaponClassIDModel(BaseModel):
                                         ([steam_hash_name], [market_listing_item_name], [weapon_type], [weapon_name],
                                          [item_name], [float_range], [Rarity], [icon_url], [icon_from], [classid], [instanceid])
                                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'''
-                        affected_rows = db.execute_insert(sql_insert, (
+                        affected_rows = db.execute_update(sql_insert, (
                             data_hash_name,
                             weapon_data.get('market_listing_item_name', ''),
                             weapon_data.get('weapon_type', ''),
@@ -794,7 +794,7 @@ class WeaponClassIDModel(BaseModel):
                                     ([steam_hash_name], [market_listing_item_name], [weapon_type], [weapon_name],
                                      [item_name], [float_range], [Rarity], [icon_url], [icon_from], [classid], [instanceid])
                                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'''
-                    affected_rows = db.execute_insert(sql_insert, (
+                    affected_rows = db.execute_update(sql_insert, (
                         data_hash_name, market_listing_item_name, weapon_type, weapon_name,
                         item_name, float_range, rarity, icon_url, icon_from, classid, instanceid
                     ))

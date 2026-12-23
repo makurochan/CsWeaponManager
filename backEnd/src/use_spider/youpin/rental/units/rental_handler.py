@@ -65,16 +65,21 @@ class RentalHandler:
             return jsonify(0), 500
 
     @staticmethod
-    def get_now_rental_list(data_from=None):
-        """获取当前需要更新状态的借入订单列表（已到期且 last_status 不是"完成"）"""
+    def get_now_rental_list(data_from=None, data_user=None):
+        """
+        获取当前需要更新状态的借入订单列表（已到期且 last_status 不是"完成"）
+        data_user 可放在路径或 ?data_user= 中，不传则返回所有账号
+        """
         try:
-            current_time = today()
+            data_user = data_user or request.args.get('data_user')
+            where_clause = "lean_end_time <= ? AND last_status != '完成'"
+            params = (today(),)
             if data_from:
-                where_clause = "lean_end_time <= ? AND last_status != '完成' AND \"from\" = ?"
-                params = (current_time, data_from)
-            else:
-                where_clause = "lean_end_time <= ? AND last_status != '完成'"
-                params = (current_time,)
+                where_clause += " AND \"from\" = ?"
+                params += (data_from,)
+            if data_user:
+                where_clause += " AND data_user = ?"
+                params += (data_user,)
 
             records = RentalModel.find_all(where=where_clause, params=params)
             data = [[record.ID] for record in records]

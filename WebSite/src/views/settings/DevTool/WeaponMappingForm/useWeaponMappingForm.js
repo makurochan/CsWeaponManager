@@ -40,6 +40,7 @@ export default function useWeaponMappingForm() {
   const steamTask = ref(null)
   const isStoppingSteam = ref(false)
   let steamPollTimer = null
+  let unmounted = false
 
   const isSteamRunning = computed(() => steamTask.value?.running === true)
   const steamProgressPercent = computed(() => {
@@ -388,7 +389,7 @@ export default function useWeaponMappingForm() {
   }
 
   const startSteamPolling = () => {
-    if (steamPollTimer) return
+    if (steamPollTimer || unmounted) return
     steamPollTimer = setInterval(refreshSteamStatus, STEAM_STATUS_POLL_MS)
   }
 
@@ -599,6 +600,7 @@ export default function useWeaponMappingForm() {
   })
 
   onUnmounted(() => {
+    unmounted = true
     stopSteamPolling()
   })
 

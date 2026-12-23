@@ -22,6 +22,9 @@ import axios from 'axios';
 import { apiUrls } from '@/config/api.js';
 
 
+// 后端失败时多数接口返回 error 字段，少数返回 message
+const getErrorMessage = (error) => error.response?.data?.message || error.response?.data?.error || error.message;
+
 export function useDatabaseManager() {
   // 侧边栏
   const sidebarCollapsed = ref(false);
@@ -198,7 +201,7 @@ export function useDatabaseManager() {
       const response = await axios.get(apiUrls.dbManagerTables());
       tables.value = response.data;
     } catch (error) {
-      ElMessage.error('加载表列表失败：' + (error.response?.data?.message || error.message));
+      ElMessage.error('加载表列表失败：' + getErrorMessage(error));
     } finally {
       tablesLoading.value = false;
     }
@@ -237,7 +240,7 @@ export function useDatabaseManager() {
       tableData.value = response.data.rows;
       tableColumns.value = response.data.columns;
     } catch (error) {
-      ElMessage.error('加载表数据失败：' + (error.response?.data?.message || error.message));
+      ElMessage.error('加载表数据失败：' + getErrorMessage(error));
     } finally {
       tableLoading.value = false;
     }
@@ -253,7 +256,7 @@ export function useDatabaseManager() {
       tableInfo.value = response.data.info;
       createTableSQL.value = response.data.sql;
     } catch (error) {
-      ElMessage.error('加载表结构失败：' + (error.response?.data?.message || error.message));
+      ElMessage.error('加载表结构失败：' + getErrorMessage(error));
     }
   };
 
@@ -316,7 +319,7 @@ export function useDatabaseManager() {
       editDialogVisible.value = false;
       await loadTableData();
     } catch (error) {
-      ElMessage.error('保存失败：' + (error.response?.data?.message || error.message));
+      ElMessage.error('保存失败：' + getErrorMessage(error));
     }
   };
 
@@ -337,7 +340,7 @@ export function useDatabaseManager() {
       await loadTableData();
     } catch (error) {
       if (error !== 'cancel') {
-        ElMessage.error('删除失败：' + (error.response?.data?.message || error.message));
+        ElMessage.error('删除失败：' + getErrorMessage(error));
       }
     }
   };
@@ -360,7 +363,7 @@ export function useDatabaseManager() {
       await loadTableData();
     } catch (error) {
       if (error !== 'cancel') {
-        ElMessage.error('删除失败：' + (error.response?.data?.message || error.message));
+        ElMessage.error('删除失败：' + getErrorMessage(error));
       }
     }
   };
@@ -382,7 +385,7 @@ export function useDatabaseManager() {
 
       ElMessage.success('导出成功');
     } catch (error) {
-      ElMessage.error('导出失败：' + (error.response?.data?.message || error.message));
+      ElMessage.error('导出失败：' + getErrorMessage(error));
     }
   };
 
@@ -414,7 +417,7 @@ export function useDatabaseManager() {
 
       ElMessage.success(`查询成功，返回 ${queryResult.value.length} 行`);
     } catch (error) {
-      queryError.value = error.response?.data?.message || error.message;
+      queryError.value = getErrorMessage(error);
       queryResult.value = [];
       queryResultColumns.value = [];
     } finally {
@@ -469,7 +472,7 @@ export function useDatabaseManager() {
       saveQueryDialogVisible.value = false;
       await loadSavedQueries();
     } catch (error) {
-      ElMessage.error('保存失败：' + (error.response?.data?.message || error.message));
+      ElMessage.error('保存失败：' + getErrorMessage(error));
     }
   };
 
@@ -539,7 +542,7 @@ export function useDatabaseManager() {
       const response = await axios.get(apiUrls.dbManagerInfo());
       databaseInfo.value = response.data;
     } catch (error) {
-      ElMessage.error('获取数据库信息失败：' + (error.response?.data?.message || error.message));
+      ElMessage.error('获取数据库信息失败：' + getErrorMessage(error));
     } finally {
       databaseInfoLoading.value = false;
     }
@@ -563,7 +566,7 @@ export function useDatabaseManager() {
       await refreshDatabaseInfo();
     } catch (error) {
       if (error !== 'cancel') {
-        ElMessage.error('备份失败：' + (error.response?.data?.message || error.message));
+        ElMessage.error('备份失败：' + getErrorMessage(error));
       }
     } finally {
       backupLoading.value = false;
@@ -596,7 +599,7 @@ export function useDatabaseManager() {
       }
     } catch (error) {
       if (error !== 'cancel') {
-        ElMessage.error('清空表失败：' + (error.response?.data?.message || error.message));
+        ElMessage.error('清空表失败：' + getErrorMessage(error));
       }
     } finally {
       tableLoading.value = false;
@@ -641,7 +644,7 @@ export function useDatabaseManager() {
       await refreshDatabaseInfo();
     } catch (error) {
       if (error !== 'cancel') {
-        ElMessage.error('删除表失败：' + (error.response?.data?.message || error.message));
+        ElMessage.error('删除表失败：' + getErrorMessage(error));
       }
     } finally {
       tableLoading.value = false;

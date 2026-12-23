@@ -20,6 +20,7 @@ class SysMessageModel(BaseModel):
             'notification_id': {
                 'type': 'INTEGER',
                 'primary_key': True,
+                'autoincrement': True,
                 'not_null': True
             },
             'title': {

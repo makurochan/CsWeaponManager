@@ -107,12 +107,15 @@ export function useOnSaleBuff() {
   })
 
   // 加载在售数据
+  let loadSeq = 0  // 切换账号或类型后，晚到的旧响应直接丢弃
   const loadOnSaleData = async () => {
     if (!selectedAccount.value) {
       ElMessage.warning('请选择账号')
       return
     }
     
+    const seq = ++loadSeq
+    onSaleData.value = []
     loading.value = true
     try {
       // 后端该路由只接受 POST + JSON body，此前用 GET + params 必然 405
@@ -121,17 +124,23 @@ export function useOnSaleBuff() {
         account_id: selectedAccount.value,
         trade_type: selectedTradeType.value
       })
+      if (seq !== loadSeq) return
       if (response.data && response.data.success) {
         onSaleData.value = response.data.data || []
-        ElMessage.success('加载成功')
+        if (response.data.truncated) {
+          ElMessage.warning(`商品过多，列表未显示完整（已显示 ${onSaleData.value.length} 件）`)
+        } else {
+          ElMessage.success('加载成功')
+        }
       } else {
         ElMessage.error(response.data?.message || '加载失败')
       }
     } catch (error) {
+      if (seq !== loadSeq) return
       console.error('加载在售数据失败:', error)
-      ElMessage.error('加载失败: ' + error.message)
+      ElMessage.error('加载失败: ' + (error.response?.data?.message || error.message))
     } finally {
-      loading.value = false
+      if (seq === loadSeq) loading.value = false
     }
   }
 
@@ -245,7 +254,7 @@ export function useOnSaleBuff() {
       if (!response) return
 
       if (response.data && response.data.success) {
-        ElMessage.success('改价成功')
+        ElMessage.success(response.data.message || '改价成功')
         updatePriceDialogVisible.value = false
         loadOnSaleData()
       } else {
@@ -280,7 +289,7 @@ export function useOnSaleBuff() {
       })
 
       if (response.data && response.data.success) {
-        ElMessage.success('下架成功')
+        ElMessage.success(response.data.message || '下架成功')
         previewVisible.value = false
         loadOnSaleData()
       } else {

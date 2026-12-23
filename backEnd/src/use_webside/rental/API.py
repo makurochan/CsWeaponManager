@@ -17,8 +17,10 @@ rental_blueprint.route('/rental/units/data/getRentalDataByStatus/<status>/<int:m
 rental_blueprint.route('/rental/units/data/getRentalDataByStatusSub/<path:last_status>/<int:min>/<int:max>', methods=['GET'])(RentalData.get_rental_data_by_status_sub)
 rental_blueprint.route('/rental/units/data/selectRentalWeaponName/<item_name>', methods=['GET'])(RentalData.select_rental_weapon_name)
 rental_blueprint.route('/rental/units/data/searchRentalByTimeRange/<start_date>/<end_date>', methods=['GET'])(RentalData.search_rental_by_time_range)
+rental_blueprint.route('/rental/units/data/getRentalDataFiltered', methods=['POST'])(RentalData.get_rental_data_filtered)
 
 # 统计路由
+rental_blueprint.route('/rental/units/stats/getRentalStatsFiltered', methods=['POST'])(RentalStats.get_rental_stats_filtered)
 rental_blueprint.route('/rental/units/stats/getRentalStats', methods=['GET'])(RentalStats.get_rental_stats)
 rental_blueprint.route('/rental/units/stats/getRentalStatsByTimeRange/<start_date>/<end_date>', methods=['GET'])(RentalStats.get_rental_stats_by_time_range)
 

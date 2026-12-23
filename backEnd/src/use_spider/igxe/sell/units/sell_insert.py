@@ -89,8 +89,12 @@ class SellInsert:
             if not item_id_sub:
                 return jsonify({"success": False, "error": "缺少 item_id_sub"}), 400
 
-            status = data.get("state")
+            status = str(data.get("state") or "").strip()
             status_sub = data.get("state_sub")
+
+            # 平台详情取不到状态时会传空值，不能用它覆盖已有状态
+            if not status:
+                return jsonify({"success": False, "error": "缺少 state"}), 400
 
             records = SellModel.find_all(
                 'ID_sub = ? AND "from" = ?',
@@ -101,7 +105,8 @@ class SellInsert:
 
             for record in records:
                 record.status = status
-                record.status_sub = status_sub
+                if status_sub:
+                    record.status_sub = status_sub
                 record.save()
 
             return jsonify(

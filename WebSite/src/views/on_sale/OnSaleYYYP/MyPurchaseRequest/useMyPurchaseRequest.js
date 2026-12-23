@@ -402,7 +402,7 @@ export default {
     }
 
     // 执行确认加价（支持递归处理多次确认）
-    const executeConfirmPriceIncrease = async (orderNo, newPrice, forceConfirm) => {
+    const executeConfirmPriceIncrease = async (orderNo, newPrice, forceConfirm, confirmedCode) => {
       loading.value = true
 
       try {
@@ -410,7 +410,8 @@ export default {
           steamId: props.steamId,
           orderNo: orderNo,
           newPrice: newPrice,
-          forceConfirm: forceConfirm
+          forceConfirm: forceConfirm,
+          confirmedCode: confirmedCode  // 用户已确认过的提示，出现新提示时接口会再次要求确认
         })
 
         if (confirmResponse.data && confirmResponse.data.code === 200) {
@@ -449,8 +450,8 @@ export default {
               }
             )
 
-            // 用户确认后，递归调用，这次设置 forceConfirm=true
-            await executeConfirmPriceIncrease(orderNo, newPrice, true)
+            // 用户确认后，递归调用，带上刚确认的提示 code
+            await executeConfirmPriceIncrease(orderNo, newPrice, true, confirmResult.code)
           } else if (confirmResult.success) {
             // 加价成功
             ElMessage.success(`加价成功！新价格: ¥${newPrice}`)

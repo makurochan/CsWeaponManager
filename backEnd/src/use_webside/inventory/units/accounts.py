@@ -150,7 +150,7 @@ class InventoryAccounts:
 
             # 查询是否已存在
             check_sql = """
-            SELECT [dataID] FROM config
+            SELECT [dataID], [value], [dataName] FROM config
             WHERE [key1] = ? AND [key2] = ? AND ([steamID] = ? OR [value] LIKE ?)
             LIMIT 1
             """
@@ -159,8 +159,23 @@ class InventoryAccounts:
                 ("steam", "config", steam_id, f'%"steamID":"{steam_id}"%'),
             )
 
-            value_json = json.dumps(data, ensure_ascii=False)
-            data_name = data.get("dataName", steam_id)
+            # 合并而不是整体替换：自动刷新只提交 cookie，不能把用户名、密码、更新频率等字段冲掉
+            merged = {}
+            if existing:
+                try:
+                    merged = json.loads(existing[0][1] or '{}')
+                except (json.JSONDecodeError, TypeError):
+                    pass
+                if not isinstance(merged, dict):
+                    merged = {}
+            if data.get('cookies'):
+                # 旧字段名里是过期的 cookie，读取时可能优先于新值，随新 cookie 一起清掉
+                for old_key in ('cookie', 'baseCookie', 'inventoryCookie'):
+                    merged.pop(old_key, None)
+            merged.update({k: v for k, v in data.items() if v is not None})
+            data_name = data.get("dataName") or (existing[0][2] if existing else None) or steam_id
+            merged['dataName'] = data_name
+            value_json = json.dumps(merged, ensure_ascii=False)
 
             if existing:
                 data_id = existing[0][0]

@@ -8,6 +8,7 @@ export default function useCsfloatForm(props, { emit }) {
     const csfloatTokenLoading = ref(false)
     const csfloatTokenStatus = ref('')
     const tokenCheckTimer = ref(null)
+    let unmounted = false
     const collapseState = ref([])
 
     // 更新表单数据
@@ -28,6 +29,12 @@ export default function useCsfloatForm(props, { emit }) {
         
         const url = apiUrls.getAppTokenStartCsfloat()
         const response = await axios.post(url)
+
+        // 等待期间弹窗已关闭：停掉刚启动的代理，不再轮询
+        if (unmounted) {
+          stopCsfloatTokenCollection()
+          return
+        }
         
         if (response.data.code === 200) {
           if (response.data.data && response.data.data.proxy_address) {
@@ -59,6 +66,7 @@ export default function useCsfloatForm(props, { emit }) {
       if (tokenCheckTimer.value) {
         clearInterval(tokenCheckTimer.value)
       }
+      let certWarned = false
       
       tokenCheckTimer.value = setInterval(async () => {
         try {
@@ -93,6 +101,17 @@ export default function useCsfloatForm(props, { emit }) {
 
             // 发射令牌获取成功事件，触发自动保存
             emit('token-success')
+          } else if (response.data.code === 404 && tokenCheckTimer.value) {
+            // 代理已停止（空闲超时自动关闭或启动失败）：不会再有数据，停止轮询
+            clearInterval(tokenCheckTimer.value)
+            tokenCheckTimer.value = null
+            csfloatTokenLoading.value = false
+            csfloatTokenStatus.value = 'failed'
+            ElMessage.warning(response.data.cert_untrusted ? response.data.msg : 'CsFloat代理已停止，请重新获取')
+          } else if (response.data.cert_untrusted && tokenCheckTimer.value && !certWarned) {
+            // 手机没有信任抓包证书：提示一次，继续等待
+            certWarned = true
+            ElMessage.warning({ message: response.data.msg, duration: 8000 })
           }
         } catch (error) {
           // 获取令牌数据失败时静默处理或由调用方提示
@@ -126,6 +145,7 @@ export default function useCsfloatForm(props, { emit }) {
     }
 
     onBeforeUnmount(() => {
+      unmounted = true
       cleanup()
     })
 

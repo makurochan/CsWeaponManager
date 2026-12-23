@@ -17,6 +17,9 @@ class BaseModel(ABC):
         self.db = DatabaseManager()
         self._data = {}
         self._original_data = {}
+        self._from_db = False  # 是否由数据库行还原而来（见 _create_from_row）
+        # 调用方明确给过值的字段（kwargs 或逐字段赋值），用于区分「没传、只是模型默认值」
+        self._assigned = {name for name in kwargs if name in self.get_fields()}
         
         # 设置字段值
         for field_name, field_def in self.get_fields().items():
@@ -43,6 +46,11 @@ class BaseModel(ABC):
     def get_indexes(cls) -> List[Dict[str, Any]]:
         """获取索引定义"""
         return []
+
+    @classmethod
+    def get_keep_existing_fields(cls) -> List[str]:
+        """用户可能手动改过的字段：重复推送同一主键的记录时，库里已有值就不覆盖（见 _update_existing）"""
+        return []
     
     def __getattr__(self, name: str):
         """获取字段值"""
@@ -59,6 +67,7 @@ class BaseModel(ABC):
             if isinstance(value, str) and value.strip() == '':
                 value = None
             self._data[name] = value
+            self._assigned.add(name)
         else:
             super().__setattr__(name, value)
     
@@ -70,8 +79,10 @@ class BaseModel(ABC):
         """保存到数据库"""
         if self._is_new_record():
             return self._insert()
-        else:
+        elif self._from_db:
             return self._update()
+        else:
+            return self._update_existing()
     
     def delete(self) -> bool:
         """从数据库删除"""
@@ -135,21 +146,20 @@ class BaseModel(ABC):
         primary_keys = self._get_primary_keys()
         if not primary_keys:
             return True
+
+        # 从数据库读出来的一定不是新记录：sell 的复合主键 (ID, ID_sub) 中 ID_sub 常为空，
+        # 按「主键有空值就是新记录」判断会把每次状态更新都变成 INSERT
+        if self._from_db:
+            return False
         
-        # 检查主键是否都有值（0 / '0' 是合法主键；空串已在赋值时归一化为 None）
-        for key in primary_keys:
-            value = self._data.get(key)
-            if value is None or (isinstance(value, str) and value.strip() == ''):
-                return True
+        # 主键全空必为新记录（0 / '0' 是合法主键；空串已在赋值时归一化为 None）；部分为空时按空值匹配
+        if all(self._data.get(key) is None for key in primary_keys):
+            return True
         
         # 检查数据库中是否存在该记录
-        where_conditions = []
-        params = []
-        for key in primary_keys:
-            where_conditions.append(f"[{key}] = ?")
-            params.append(self._data[key])
+        where_clause, params = self._primary_key_where(self._data)
         
-        sql = f"SELECT 1 FROM {self.get_table_name()} WHERE {' AND '.join(where_conditions)} LIMIT 1"
+        sql = f"SELECT 1 FROM {self.get_table_name()} WHERE {where_clause} LIMIT 1"
         
         try:
             result = self.db.execute_query(sql, tuple(params))
@@ -176,15 +186,61 @@ class BaseModel(ABC):
         
         try:
             self.db.execute_insert(sql, tuple(params))
-            # 更新原始数据
-            self._original_data = self._data.copy()
+            self._mark_saved()
             return True
         except Exception as e:
             print(f"[错误] 插入记录失败 - 表: {self.get_table_name()}, 错误: {e}")
             return False
     
+    def _mark_saved(self):
+        """保存成功后与库中的行对应起来；自增主键的值拿不到（仍为 None）时不算"""
+        self._original_data = self._data.copy()
+        self._from_db = any(self._data.get(key) is not None for key in self._get_primary_keys())
+
+    def _update_existing(self) -> bool:
+        """
+        新建的实例，但主键在库中已存在（Spider 重复推送同一条记录）：更新调用方给出的字段。
+        空值（None / 空串 / 'NULL'）不覆盖库中旧值；get_keep_existing_fields() 中的字段只在库中为空时补上。
+        """
+        primary_keys = self._get_primary_keys()
+        keep_existing = self.get_keep_existing_fields()
+        set_fields = []
+        params = []
+        for field_name, value in self._data.items():
+            if field_name in primary_keys or field_name not in self._assigned:
+                continue
+            if value is None or value == 'NULL':
+                continue
+            if field_name in keep_existing:
+                set_fields.append(f"[{field_name}] = COALESCE(NULLIF([{field_name}], ''), ?)")
+            else:
+                set_fields.append(f"[{field_name}] = ?")
+            params.append(value)
+
+        if not set_fields:
+            return True
+
+        where_clause, where_params = self._primary_key_where(self._data)
+        params.extend(where_params)
+        # 主键不含平台的表（sell / lent / rental）：同一 ID 属于别的平台时不能覆盖
+        platform = self._data.get('from')
+        if platform is not None and 'from' not in primary_keys:
+            where_clause += " AND ([from] = ? OR [from] IS NULL OR [from] = '')"
+            params.append(platform)
+
+        sql = f"UPDATE {self.get_table_name()} SET {', '.join(set_fields)} WHERE {where_clause}"
+        try:
+            if self.db.execute_update(sql, tuple(params)) > 0:
+                self._mark_saved()
+                return True
+            print(f"更新记录失败: {self.get_table_name()} 中相同主键的记录属于其他平台")
+            return False
+        except Exception as e:
+            print(f"更新记录失败: {e}")
+            return False
+
     def _update(self) -> bool:
-        """更新现有记录"""
+        """更新从数据库读出的记录（只写改动过的字段）"""
         primary_keys = self._get_primary_keys()
         if not primary_keys:
             return False
@@ -207,12 +263,10 @@ class BaseModel(ABC):
             return True  # 没有更改
         
         # 添加WHERE条件
-        where_conditions = []
-        for key in primary_keys:
-            where_conditions.append(f"[{key}] = ?")
-            params.append(self._original_data[key])
+        where_clause, where_params = self._primary_key_where(self._original_data)
+        params.extend(where_params)
         
-        sql = f"UPDATE {self.get_table_name()} SET {', '.join(changed_fields)} WHERE {' AND '.join(where_conditions)}"
+        sql = f"UPDATE {self.get_table_name()} SET {', '.join(changed_fields)} WHERE {where_clause}"
         
         try:
             affected_rows = self.db.execute_update(sql, tuple(params))
@@ -225,6 +279,19 @@ class BaseModel(ABC):
             print(f"更新记录失败: {e}")
             return False
     
+    def _primary_key_where(self, values: Dict[str, Any]):
+        """按主键生成 WHERE 片段和参数；空主键列同时匹配 NULL（SQLite）和空串（MySQL 主键列 NOT NULL）"""
+        conditions = []
+        params = []
+        for key in self._get_primary_keys():
+            value = values.get(key)
+            if value is None:
+                conditions.append(f"([{key}] IS NULL OR [{key}] = '')")
+            else:
+                conditions.append(f"[{key}] = ?")
+                params.append(value)
+        return ' AND '.join(conditions), params
+
     def _get_primary_keys(self) -> List[str]:
         """获取主键字段"""
         primary_keys = []
@@ -250,7 +317,7 @@ class BaseModel(ABC):
             where_conditions.append(f"[{key}] = ?")
             params.append(primary_key_values[key])
         
-        sql = f"SELECT * FROM {cls.get_table_name()} WHERE {' AND '.join(where_conditions)} LIMIT 1"
+        sql = f"SELECT {cls._select_columns()} FROM {cls.get_table_name()} WHERE {' AND '.join(where_conditions)} LIMIT 1"
         
         try:
             result = instance.db.execute_query(sql, tuple(params))
@@ -273,7 +340,7 @@ class BaseModel(ABC):
                 不合法时抛 ValueError。
             limit / offset: 强制转换为 int。
         """
-        sql = f"SELECT * FROM {cls.get_table_name()}"
+        sql = f"SELECT {cls._select_columns()} FROM {cls.get_table_name()}"
 
         if where:
             sql += f" WHERE {where}"
@@ -335,34 +402,23 @@ class BaseModel(ABC):
             return 0
     
     @classmethod
-    def _get_table_column_names(cls) -> List[str]:
-        """获取数据库中真实的列顺序并缓存"""
-        cache_attr = '_cached_table_columns'
-        if not hasattr(cls, cache_attr):
-            instance = cls()
-            columns = instance.db.get_table_columns(cls.get_table_name())
-            setattr(cls, cache_attr, [col['name'] for col in columns])
-        return getattr(cls, cache_attr)
+    def _select_columns(cls) -> str:
+        """按模型字段顺序显式列出查询列（物理列序在 SQLite / MySQL 之间可能不同，不能用 SELECT *）"""
+        return ', '.join(f'[{name}]' for name in cls.get_fields())
 
     @classmethod
     def _create_from_row(cls, row: tuple):
-        """从数据库行创建模型实例"""
-        table_columns = cls._get_table_column_names()
-        field_defs = cls.get_fields()
+        """从数据库行创建模型实例（row 的列序与 _select_columns 一致）"""
         kwargs = {}
 
-        for idx, column_name in enumerate(table_columns):
-            if idx >= len(row):
-                break
-            if column_name not in field_defs:
-                continue
-            value = row[idx]
+        for column_name, value in zip(cls.get_fields(), row):
             if isinstance(value, str) and value.strip() == '':
                 value = None
             kwargs[column_name] = value
         
         instance = cls(**kwargs)
         instance._original_data = instance._data.copy()
+        instance._from_db = True
         return instance
     
     @classmethod
@@ -400,7 +456,7 @@ class BaseModel(ABC):
     
     @classmethod
     def _check_and_update_table_structure(cls) -> bool:
-        """检查并更新表结构：添加缺失字段；多余字段只记录警告不删除；补建唯一索引"""
+        """检查并更新表结构：添加缺失字段；多余字段只记录警告不删除；补建缺失的索引"""
         db = DatabaseManager()
         table_name = cls.get_table_name()
         
@@ -435,12 +491,21 @@ class BaseModel(ABC):
             print(f"⚠️  {msg}")
             _log_warning(msg)
 
-        # 已有表补建唯一索引（普通索引仍只在建表时创建）；失败只记录警告，不影响启动
-        unique_indexes = [idx for idx in cls.get_indexes() if idx.get('unique')]
-        if unique_indexes:
-            ok, err = db.ensure_indexes(table_name, unique_indexes)
+        for field_name, field_def in cls.get_fields().items():
+            if field_def.get('autoincrement'):
+                try:
+                    db.ensure_autoincrement(table_name, field_name)
+                except Exception as e:
+                    msg = f"表 {table_name} 的主键 {field_name} 补自增属性失败，新增记录可能写不进去: {e}"
+                    print(f"⚠️  {msg}")
+                    _log_warning(msg)
+
+        # 已有表补建模型中新增的索引；失败只记录警告，不影响启动
+        indexes = cls.get_indexes()
+        if indexes:
+            ok, err = db.ensure_indexes(table_name, indexes)
             if not ok:
-                msg = f"表 {table_name} 创建唯一索引失败（可能存在重复数据），已跳过: {err}"
+                msg = f"表 {table_name} 创建索引失败（唯一索引可能是存在重复数据），已跳过: {err}"
                 print(f"⚠️  {msg}")
                 _log_warning(msg)
 

@@ -6,6 +6,7 @@
 from flask import jsonify, request
 from src.units.log import Log
 from src.db_manager.database import DatabaseManager
+from src.units.search_config.config_handler import PROTECTED_KEY1, mask_config_value
 import json
 
 
@@ -117,6 +118,9 @@ class AutoManagerFilters:
                     'message': '至少需要提供 key1 或 key2 参数'
                 }), 400
 
+            where_conditions.append(f"key1 NOT IN ({', '.join('?' * len(PROTECTED_KEY1))})")
+            params.extend(PROTECTED_KEY1)
+
             where_clause = ' AND '.join(where_conditions)
 
             sql = f"""
@@ -138,7 +142,7 @@ class AutoManagerFilters:
                         'dataName': row[1],
                         'key1': row[2],
                         'key2': row[3],
-                        'value': row[4],
+                        'value': mask_config_value(row[2], row[4]),
                         'status': row[5],
                         'steamID': row[6],
                         'updated_at': row[7]

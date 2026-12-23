@@ -30,6 +30,10 @@ class LentData:
         if platform and platform != 'all':
             add_clause('"from" = ?', platform)
 
+        data_user = filters.get('data_user')
+        if data_user and data_user != 'all':
+            add_clause("data_user = ?", data_user)
+
         lenter_name = filters.get('lenter_name')
         if lenter_name:
             add_clause("lenter_name = ?", lenter_name)
@@ -167,8 +171,9 @@ class LentData:
         try:
             data = request.get_json() or {}
             filters = data.get('filters', {})
-            min_offset = data.get('min', 0)
-            max_limit = data.get('max', 20)
+            # LIMIT/OFFSET 直接拼进 SQL，必须先转成整数
+            min_offset = max(int(data.get('min', 0) or 0), 0)
+            max_limit = max(int(data.get('max', 20) or 20), 0)
 
             where_clause, params = LentData._build_filter_clauses(filters)
 

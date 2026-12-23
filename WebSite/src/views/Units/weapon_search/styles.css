@@ -105,6 +105,13 @@
   font-weight: 500;
 }
 
+.load-more-tip {
+  padding: 0.75rem;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+
 .no-data {
   color: var(--text-secondary);
   font-size: 0.875rem;

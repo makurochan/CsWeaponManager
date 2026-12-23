@@ -12,6 +12,9 @@
         <span class="detail-item-name">{{ item.methodLabel }}</span>
         <el-tag v-if="item.status === 'unavailable'" size="small" type="info" effect="plain">未配置</el-tag>
         <el-tag v-else-if="item.task?.status === '执行中'" size="small" type="success" effect="plain">执行中</el-tag>
+        <el-tooltip v-if="lastResult(item)" :content="lastResult(item).tip" :disabled="!lastResult(item).tip" placement="top">
+          <el-tag size="small" :type="lastResult(item).type" effect="plain">{{ lastResult(item).text }}</el-tag>
+        </el-tooltip>
       </div>
 
       <div class="detail-item-actions">
@@ -96,6 +99,17 @@ watchEffect(() => {
     if (createSource[item.key] === undefined) createSource[item.key] = 'csqaq'
   })
 })
+
+// 上次执行结果（后端写在任务 config 里，没有该字段时不显示）
+const lastResult = (item) => {
+  const { lastStatus, lastError, failCount } = item.task?.config || {}
+  if (lastStatus === 'success') return { type: 'success', text: '上次成功', tip: '' }
+  if (lastStatus === 'failed') {
+    return { type: 'danger', text: failCount > 1 ? `上次失败（连续${failCount}次）` : '上次失败', tip: lastError || '' }
+  }
+  if (lastStatus === 'unknown') return { type: 'info', text: '上次结果未知', tip: lastError || '' }
+  return null
+}
 
 // 开关：未创建 → 创建并启用；已创建 → 启动 / 停止
 const handleSwitch = async (item, on) => {

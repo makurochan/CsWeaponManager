@@ -12,6 +12,7 @@
 from flask import request, jsonify, send_file
 from src.units.log import Log
 from src.db_manager.database import DatabaseManager
+from src.db_manager.manager import get_db_manager
 from src.units import access_guard
 from .db_migration import _maintenance_mode, backup_sqlite_file, sqlite_backup_dir, sqlite_online_copy
 import sqlite3
@@ -114,12 +115,17 @@ def _decode(value):
     return value
 
 
-def _table_rows_as_dicts(table_name):
-    """读取整表数据，返回 (columns, rows[dict])"""
+def _table_rows_as_dicts(table_name, limit=None, offset=0):
+    """读取表数据，返回 (columns, rows[dict])；不传 limit 时读整表"""
     _require_table(table_name)
     dm = _dm()
     cols = [c['name'] for c in dm.get_table_columns(table_name)]
-    raw = dm.execute_query(f"SELECT * FROM `{table_name}`")
+    sql = f"SELECT * FROM `{table_name}`"
+    if limit is not None:
+        # 按主键排序保证翻页稳定（无主键的表按数据库默认顺序）
+        pk = ', '.join(f"`{c}`" for c in _primary_keys(table_name))
+        sql += (f" ORDER BY {pk}" if pk else '') + f" LIMIT {int(limit)} OFFSET {int(offset)}"
+    raw = dm.execute_query(sql)
     data = []
     for row in raw:
         d = {}
@@ -296,12 +302,22 @@ class DatabaseManagerData:
 
     @staticmethod
     def get_table_data(table_name):
-        """获取表数据"""
+        """获取表数据；可选查询参数 page（从 1 开始）/ page_size，都不传时返回整表"""
         try:
-            cols, data = _table_rows_as_dicts(table_name)
+            page = request.args.get('page', type=int)
+            page_size = request.args.get('page_size', type=int)
+            if page is None and page_size is None:
+                cols, data = _table_rows_as_dicts(table_name)
+                paging = {}
+            else:
+                page = max(page or 1, 1)
+                page_size = min(max(page_size or 100, 1), 1000)
+                cols, data = _table_rows_as_dicts(table_name, page_size, (page - 1) * page_size)
+                total = _dm().execute_query(f"SELECT COUNT(*) FROM `{table_name}`")[0][0]
+                paging = {'total': total, 'page': page, 'page_size': page_size}
             columns = [{'name': c} for c in cols]
             Log().write_log(f"获取表 {table_name} 数据成功，共 {len(data)} 行", 'INFO')
-            return jsonify({'columns': columns, 'rows': data})
+            return jsonify({'columns': columns, 'rows': data, **paging})
         except Exception as e:
             Log().write_log(f"获取表数据失败: {str(e)}", 'ERROR')
             return jsonify({'error': str(e)}), 500
@@ -801,6 +817,8 @@ class DatabaseManagerData:
                 # 恢复后的库里引导配置 / 登录设置都可能不同，按新库重新加载
                 try:
                     _dm().reconfigure()
+                    # 恢复的可能是旧版本的库，按当前模型补齐缺少的表 / 列 / 索引
+                    get_db_manager().initialize_database()
                 except Exception as e:
                     Log().write_log(f"恢复数据库后重新加载配置失败: {e}", 'ERROR')
             access_guard.invalidate_settings_cache()

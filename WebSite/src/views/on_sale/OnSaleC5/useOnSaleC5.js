@@ -1,7 +1,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import axios from 'axios'
-import { API_CONFIG, apiUrls } from '@/config/api.js'
+import { apiUrls } from '@/config/api.js'
 import { C5_TABS } from './tabs.js'
 
 export function useOnSaleC5() {
@@ -57,16 +57,18 @@ export function useOnSaleC5() {
     }
   }
 
+  let loadSeq = 0
   const loadRows = async () => {
     if (!steamId.value) return
+    const seq = ++loadSeq
     const tab = currentTab.value
     loading.value = true
     rows.value = []
     selection.value = []
     try {
       const response = await axios.post(tab.list(), { steamID: steamId.value })
-      // 切走了就丢弃这次结果，避免旧分类的数据覆盖新分类
-      if (tab.value !== selectedTab.value) return
+      // 切走了就丢弃这次结果，避免旧分类、旧账号的数据覆盖新列表
+      if (seq !== loadSeq) return
       if (response.data?.success) {
         rows.value = response.data.data?.items || []
         counts.value = { ...counts.value, [tab.value]: rows.value.length }
@@ -74,9 +76,10 @@ export function useOnSaleC5() {
         ElMessage.error(response.data?.message || '加载失败')
       }
     } catch (error) {
+      if (seq !== loadSeq) return
       ElMessage.error('加载失败: ' + (error.response?.data?.message || error.message))
     } finally {
-      if (tab.value === selectedTab.value) loading.value = false
+      if (seq === loadSeq) loading.value = false
     }
   }
 
@@ -210,7 +213,8 @@ export function useOnSaleC5() {
   const getImage = (row) => {
     if (row.icon_url) return row.icon_url
     if (!row.market_hash_name) return null
-    return `${API_CONFIG.baseURL}/weapon_imgs/${encodeURIComponent(row.market_hash_name)}.png`
+    // 本地图片文件名：" | " -> "___"，其余空格 -> "_"（与其他页面一致）
+    return apiUrls.weaponImage(row.market_hash_name.replace(/\s*\|\s*/g, '___').replace(/\s/g, '_') + '.png')
   }
 
   const formatCell = (row, col) => {

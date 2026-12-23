@@ -4,6 +4,7 @@ StockComponents 页面价格操作模块
 """
 from flask import jsonify, request
 from src.db_manager.database import DatabaseManager
+from src.use_spider.cost_price import get_cost_price, has_price
 import traceback
 
 
@@ -75,11 +76,9 @@ class StockComponentsPrice:
     @staticmethod
     def auto_fill_prices(steam_id):
         """
-        自动填充组件的购入价格
-        三级策略：
+        自动填充组件的购入价格（已有有效价格的不动，避免覆盖用户手动修改的值）
         1. goods_assetid 匹配 steam_inventory 表的 assetid 获取 buy_price
-        2. steam_hash_name + weapon_float 精确匹配 buy 表
-        3. steam_hash_name 批量查询 buy 表的平均价格
+        2. 从 buy 表查询（规则见 cost_price.get_cost_price）
         """
         try:
             db = DatabaseManager()
@@ -132,124 +131,33 @@ class StockComponentsPrice:
                     for row in inventory_results:
                         inventory_price_map[row[0]] = row[1]
 
-            # 第二步：处理所有组件
-            float_components = []
-            no_float_components = []
-
-            for component in components:
-                goods_assetid = component[0]
-                item_name = component[1]
-                weapon_float = component[2]
-                current_buy_price = component[3]
-                steam_hash_name = component[4]
-
-                # 优先从库存表获取价格
-                if goods_assetid in inventory_price_map:
-                    buy_price = inventory_price_map[goods_assetid]
-
-                    current_price_str = '' if current_buy_price is None else str(current_buy_price)
-                    new_price_str = str(buy_price)
-
-                    if current_price_str == new_price_str:
-                        already_filled_count += 1
-                        from_inventory_count += 1
-                    else:
-                        update_sql = """
-                        UPDATE steam_stockComponents
-                        SET buy_price = ?
-                        WHERE goods_assetid = ? AND data_user = ?
-                        """
-                        affected_rows = db.execute_update(update_sql, (str(buy_price), goods_assetid, steam_id))
-                        if affected_rows > 0:
-                            filled_count += 1
-                            from_inventory_count += 1
-                    continue
-
-                # 如果已有价格且库存表没有匹配到，跳过
-                if current_buy_price not in [None, '', 'None', '0', '0.0', '0.00']:
+            # 第二步：处理没有有效价格的组件
+            for goods_assetid, item_name, weapon_float, current_buy_price, steam_hash_name in components:
+                if has_price(current_buy_price):
                     already_filled_count += 1
                     continue
 
-                # 分类到 float 或 no_float 组件
-                if weapon_float and weapon_float not in ['', '0', '0.0', 'None']:
-                    float_components.append((goods_assetid, item_name, weapon_float, steam_hash_name))
-                else:
-                    no_float_components.append((goods_assetid, item_name, steam_hash_name))
+                buy_price = inventory_price_map.get(goods_assetid)
+                from_inventory = buy_price is not None
+                if not from_inventory:
+                    buy_price = get_cost_price(steam_hash_name, steam_id, weapon_float)
 
-            # 第三步：处理有 float 值的组件（精确匹配 buy 表）
-            for goods_assetid, item_name, weapon_float, steam_hash_name in float_components:
-                buy_price = None
-                try:
-                    float_value = float(weapon_float)
-                    if steam_hash_name and steam_hash_name not in ['', 'None']:
-                        exact_price_sql = """
-                        SELECT price
-                        FROM buy
-                        WHERE steam_hash_name = ? AND ABS(CAST(weapon_float AS REAL) - ?) < 0.0001
-                        ORDER BY order_time DESC
-                        LIMIT 1
-                        """
-                        exact_result = db.execute_query(exact_price_sql, (steam_hash_name, float_value))
+                if buy_price is None:
+                    not_found_count += 1
+                    continue
 
-                        if exact_result and exact_result[0][0] is not None:
-                            buy_price = exact_result[0][0]
-                except (ValueError, TypeError):
-                    pass
-
-                if buy_price is not None:
-                    update_sql = """
-                    UPDATE steam_stockComponents
-                    SET buy_price = ?
-                    WHERE goods_assetid = ? AND data_user = ?
-                    """
-                    affected_rows = db.execute_update(update_sql, (str(buy_price), goods_assetid, steam_id))
-                    if affected_rows > 0:
-                        filled_count += 1
-                    else:
-                        not_found_count += 1
+                update_sql = """
+                UPDATE steam_stockComponents
+                SET buy_price = ?
+                WHERE goods_assetid = ? AND data_user = ?
+                """
+                affected_rows = db.execute_update(update_sql, (str(buy_price), goods_assetid, steam_id))
+                if affected_rows > 0:
+                    filled_count += 1
+                    if from_inventory:
+                        from_inventory_count += 1
                 else:
                     not_found_count += 1
-
-            # 第四步：批量处理没有 float 值的组件
-            if no_float_components:
-                hash_names = list(set([comp[2] for comp in no_float_components if comp[2] and comp[2] not in ['', 'None']]))
-
-                if hash_names:
-                    placeholders = ','.join(['?' for _ in hash_names])
-                    batch_price_sql = f"""
-                    SELECT steam_hash_name, AVG(CAST(price AS REAL)) as avg_price
-                    FROM buy
-                    WHERE steam_hash_name IN ({placeholders})
-                      AND price IS NOT NULL
-                      AND price != ''
-                      AND steam_hash_name IS NOT NULL
-                      AND steam_hash_name != ''
-                    GROUP BY steam_hash_name
-                    """
-                    price_results = db.execute_query(batch_price_sql, tuple(hash_names))
-
-                    price_map = {}
-                    if price_results:
-                        for row in price_results:
-                            avg_price = round(row[1], 2) if row[1] else None
-                            if avg_price:
-                                price_map[row[0]] = avg_price
-
-                    for goods_assetid, item_name, steam_hash_name in no_float_components:
-                        if steam_hash_name and steam_hash_name in price_map:
-                            buy_price = price_map[steam_hash_name]
-                            update_sql = """
-                            UPDATE steam_stockComponents
-                            SET buy_price = ?
-                            WHERE goods_assetid = ? AND data_user = ?
-                            """
-                            affected_rows = db.execute_update(update_sql, (str(buy_price), goods_assetid, steam_id))
-                            if affected_rows > 0:
-                                filled_count += 1
-                            else:
-                                not_found_count += 1
-                        else:
-                            not_found_count += 1
 
             return jsonify({
                 'success': True,

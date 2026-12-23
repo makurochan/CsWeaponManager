@@ -8,7 +8,8 @@ export function useLayout() {
   const router = useRouter()
   const route = useRoute()
 
-  const isCollapsed = ref(false) // 默认展开状态
+  // 默认展开；手机上展开的菜单会占满整屏，默认收起
+  const isCollapsed = ref(window.innerWidth <= 768)
   const isLoggedIn = ref(false)
   const username = ref('')
   const menuItems = [

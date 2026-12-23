@@ -32,7 +32,7 @@ class YyypWeaponPriceHistoryModel(BaseModel):
             'id': {
                 'type': 'INTEGER',
                 'primary_key': True,
-                'auto_increment': True,
+                'autoincrement': True,
                 'not_null': True
             },
             'yyyp_id': {
@@ -72,10 +72,6 @@ class YyypWeaponPriceHistoryModel(BaseModel):
         """定义索引"""
         return [
             {
-                'name': 'idx_yyyp_id',
-                'columns': ['yyyp_id']
-            },
-            {
                 'name': 'idx_record_time',
                 'columns': ['record_time']
             },
@@ -97,65 +93,38 @@ class YyypWeaponPriceHistoryModel(BaseModel):
         if not price_records:
             return 0
 
-        success_count = 0
-        db = cls().db
+        def to_number(value, convert):
+            """空值或无法转换的值记为 None"""
+            if value is None or value == '':
+                return None
+            try:
+                return convert(value)
+            except (ValueError, TypeError):
+                return None
 
-        with db.transaction():
-            for record in price_records:
-                try:
-                    yyyp_id = record.get('yyyp_id')
-                    yyyp_price = record.get('yyyp_price')
-                    yyyp_rent = record.get('yyyp_rent')
-                    yyyp_on_sale_count = record.get('yyyp_on_sale_count')
-                    yyyp_on_lease_count = record.get('yyyp_on_lease_count')
-                    record_time = record.get('record_time')
+        rows = []
+        for record in price_records:
+            if not record.get('yyyp_id') or not record.get('record_time'):
+                print(f"价格记录缺少必要字段，跳过: {record}")
+                continue
+            rows.append((
+                record['yyyp_id'],
+                to_number(record.get('yyyp_price'), float),
+                to_number(record.get('yyyp_rent'), float),
+                to_number(record.get('yyyp_on_sale_count'), int),
+                to_number(record.get('yyyp_on_lease_count'), int),
+                record['record_time']
+            ))
+        if not rows:
+            return 0
 
-                    if not yyyp_id or not record_time:
-                        print(f"价格记录缺少必要字段，跳过: {record}")
-                        continue
+        cls().db.execute_many(f'''INSERT INTO {cls.get_table_name()}
+                                ([yyyp_id], [yyyp_price], [yyyp_rent], [yyyp_on_sale_count],
+                                 [yyyp_on_lease_count], [record_time])
+                                VALUES (?, ?, ?, ?, ?, ?)''', rows)
 
-                    # 类型转换：确保价格和租金为float，数量为int
-                    try:
-                        yyyp_price = float(yyyp_price) if yyyp_price is not None and yyyp_price != '' else None
-                    except (ValueError, TypeError):
-                        yyyp_price = None
-
-                    try:
-                        yyyp_rent = float(yyyp_rent) if yyyp_rent is not None and yyyp_rent != '' else None
-                    except (ValueError, TypeError):
-                        yyyp_rent = None
-
-                    try:
-                        yyyp_on_sale_count = int(yyyp_on_sale_count) if yyyp_on_sale_count is not None and yyyp_on_sale_count != '' else None
-                    except (ValueError, TypeError):
-                        yyyp_on_sale_count = None
-
-                    try:
-                        yyyp_on_lease_count = int(yyyp_on_lease_count) if yyyp_on_lease_count is not None and yyyp_on_lease_count != '' else None
-                    except (ValueError, TypeError):
-                        yyyp_on_lease_count = None
-
-                    sql_insert = f'''INSERT INTO {cls.get_table_name()}
-                                    ([yyyp_id], [yyyp_price], [yyyp_rent], [yyyp_on_sale_count],
-                                     [yyyp_on_lease_count], [record_time])
-                                    VALUES (?, ?, ?, ?, ?, ?)'''
-
-                    affected_rows = db.execute_insert(sql_insert, (
-                        yyyp_id, yyyp_price, yyyp_rent,
-                        yyyp_on_sale_count, yyyp_on_lease_count, record_time
-                    ))
-
-                    if affected_rows > 0:
-                        success_count += 1
-
-                except Exception as e:
-                    print(f"插入价格历史记录失败: yyyp_id={record.get('yyyp_id')}, 错误: {e}")
-                    import traceback
-                    print(f"错误堆栈: {traceback.format_exc()}")
-                    continue
-
-        print(f"价格历史记录插入完成: 成功 {success_count} 条")
-        return success_count
+        print(f"价格历史记录插入完成: 成功 {len(rows)} 条")
+        return len(rows)
 
     @classmethod
     def find_by_yyyp_id(cls, yyyp_id: int, limit: int = None):

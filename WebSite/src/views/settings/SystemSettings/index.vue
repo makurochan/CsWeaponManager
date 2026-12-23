@@ -48,12 +48,14 @@
               inactive-text="关闭"
               @change="handleExternalAccessToggle"
             />
+            <div class="form-tip" style="width: 100%;">保存并重启系统后生效；关闭后只允许本机访问</div>
           </el-form-item>
         </el-form>
       </div>
 
       <!-- 保存按钮 -->
       <div class="save-actions">
+        <p v-if="hasUnsavedChanges" style="margin-bottom: 0.75rem; color: var(--accent-orange);">有未保存的改动，点击「保存设置」后才会生效</p>
         <el-button type="primary" size="large" @click="saveSettings">保存设置</el-button>
         <el-button size="large" @click="resetForm">重置</el-button>
       </div>

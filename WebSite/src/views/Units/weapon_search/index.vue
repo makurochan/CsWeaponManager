@@ -260,6 +260,9 @@
               </template>
             </el-table-column>
             </el-table>
+            <div ref="loadMoreRef" class="load-more-tip">
+              {{ isLoadingMore ? '加载中...' : hasMore ? '向下滚动加载更多' : '已加载全部' }}
+            </div>
         </div>
       </div>
     </div>
@@ -291,6 +294,7 @@ const {
   isCollapsed,
   hasMore,
   isLoadingMore,
+  loadMoreRef,
   toggleResults,
   handleWeaponTypeChange,
   loadWeaponNamesIfNeeded,

@@ -4,158 +4,9 @@ Inventory 页面库存数据模块
 """
 from flask import jsonify, request
 from src.db_manager.database import DatabaseManager
+from src.use_spider.cost_price import get_auto_price, get_cost_price
 
 STEAM_INVENTORY_TABLE = "steam_inventory"
-
-
-def get_auto_price(item_name):
-    """
-    根据物品名称自动填充价格
-    返回: float 价格，或 None（需要从buy表查询）
-    """
-    if not item_name:
-        return None
-
-    # 价格为0的物品关键词
-    zero_price_keywords = ['赛季奖牌', '奖牌', '勋章', '徽章', '布章', '硬币']
-    for keyword in zero_price_keywords:
-        if keyword in item_name:
-            return 0
-
-    # 库存存储组件价格为14
-    if '库存存储组件' in item_name:
-        return 14
-
-    # 其他物品返回None，需要从buy表查询
-    return None
-
-
-def get_price_from_buy_table(item_name, weapon_float=None, order_time=None, steam_hash_name=None):
-    """
-    从buy表查询价格（只使用 steam_hash_name）
-
-    参数:
-        item_name: 物品名称（已不再用于匹配，仅保留参数以兼容旧调用）
-        weapon_float: 磨损值
-        order_time: 订单时间（用于时间范围查询）
-        steam_hash_name: Steam市场hash名称（用于精确匹配）
-
-    逻辑（统一只用 steam_hash_name，不再使用 item_name）:
-        1. 如果有 weapon_float，先用 steam_hash_name + weapon_float 精确匹配
-        2. 如果精确匹配失败且有 order_time，用 steam_hash_name 在前后24小时内查询平均价
-        3. 如果没有 order_time 或时间范围查询失败，用 steam_hash_name 查询最新一条价格
-        4. 如果以上都失败，返回 None
-    """
-    db = DatabaseManager()
-
-    if not steam_hash_name:
-        print(f"❌ 未找到价格（缺少 steam_hash_name）- item_name: {item_name}, weapon_float: {weapon_float}, order_time: {order_time}")
-        return None
-
-    if weapon_float:
-        # 第一步：使用 steam_hash_name + weapon_float 进行精确匹配
-        price_sql = "SELECT price FROM buy WHERE steam_hash_name = ? AND weapon_float = ? LIMIT 1"
-        price_result = db.execute_query(price_sql, (steam_hash_name, weapon_float))
-        if price_result and len(price_result) > 0:
-            print(f"✅ 精确匹配成功（steam_hash_name + float）- {steam_hash_name}, float: {weapon_float}, price: {price_result[0][0]}")
-            return price_result[0][0]
-
-        # 第二步：精确匹配失败，尝试使用时间范围或最新数据
-        if order_time:
-            avg_price = _query_avg_price_by_time_range(db, steam_hash_name, order_time)
-            if avg_price is not None:
-                return avg_price
-
-        # 第三步：查询最新的一条数据
-        latest_sql = """
-        SELECT price
-        FROM buy
-        WHERE steam_hash_name = ?
-        ORDER BY order_time DESC
-        LIMIT 1
-        """
-        latest_result = db.execute_query(latest_sql, (steam_hash_name,))
-        if latest_result and len(latest_result) > 0:
-            print(f"✅ 最新数据匹配成功（steam_hash_name）- {steam_hash_name}, price: {latest_result[0][0]}")
-            return latest_result[0][0]
-    else:
-        # 没有磨损值的情况
-        if order_time:
-            avg_price = _query_avg_price_by_time_range(db, steam_hash_name, order_time)
-            if avg_price is not None:
-                return avg_price
-            # 24小时内没有记录，直接返回 None
-            print(f"⚠️  24小时内无记录（无float）- steam_hash_name: {steam_hash_name}")
-            return None
-
-        # 没有 order_time，查询最新的一条数据
-        latest_sql = """
-        SELECT price
-        FROM buy
-        WHERE steam_hash_name = ?
-        ORDER BY order_time DESC
-        LIMIT 1
-        """
-        latest_result = db.execute_query(latest_sql, (steam_hash_name,))
-        if latest_result and len(latest_result) > 0:
-            print(f"✅ 最新数据匹配成功（steam_hash_name，无float）- {steam_hash_name}, price: {latest_result[0][0]}")
-            return latest_result[0][0]
-
-        print(f"❌ 未找到价格（无float）- steam_hash_name: {steam_hash_name}")
-        return None
-
-    print(f"❌ 未找到价格 - steam_hash_name: {steam_hash_name}, weapon_float: {weapon_float}, item_name: {item_name}")
-    return None
-
-
-def _query_avg_price_by_time_range(db, steam_hash_name, order_time):
-    """查询前后24小时内的平均价格"""
-    try:
-        from datetime import datetime, timedelta
-
-        if isinstance(order_time, str):
-            order_dt = None
-            for fmt in ['%Y-%m-%d %H:%M:%S', '%Y-%m-%d', '%Y/%m/%d %H:%M:%S', '%Y/%m/%d']:
-                try:
-                    order_dt = datetime.strptime(order_time, fmt)
-                    break
-                except ValueError:
-                    continue
-            if order_dt is None:
-                try:
-                    order_dt = datetime.fromtimestamp(float(order_time))
-                except Exception:
-                    return None
-        elif isinstance(order_time, (int, float)):
-            order_dt = datetime.fromtimestamp(order_time)
-        else:
-            order_dt = order_time
-
-        if not order_dt:
-            return None
-
-        start_time = order_dt - timedelta(hours=24)
-        end_time = order_dt + timedelta(hours=24)
-
-        start_time_str = start_time.strftime('%Y-%m-%d %H:%M:%S')
-        end_time_str = end_time.strftime('%Y-%m-%d %H:%M:%S')
-
-        time_range_sql = """
-        SELECT AVG(CAST(price AS REAL))
-        FROM buy
-        WHERE steam_hash_name = ?
-        AND order_time >= ?
-        AND order_time <= ?
-        """
-        avg_result = db.execute_query(time_range_sql, (steam_hash_name, start_time_str, end_time_str))
-        if avg_result and len(avg_result) > 0 and avg_result[0][0] is not None:
-            avg_price = round(avg_result[0][0], 2)
-            print(f"✅ 时间范围匹配成功（steam_hash_name）- {steam_hash_name}, 时间: {start_time_str} ~ {end_time_str}, price: {avg_price}")
-            return avg_price
-    except Exception as e:
-        print(f"使用时间范围查询价格失败: {str(e)}")
-
-    return None
 
 
 def _build_filter_conditions(steam_id):
@@ -263,7 +114,7 @@ class InventoryData:
                             weapon_float = row[7]
                             order_time = row[14] if len(row) > 14 else None
                             steam_hash_name = row[15] if len(row) > 15 else None
-                            buy_price = get_price_from_buy_table(item_name, weapon_float, order_time, steam_hash_name)
+                            buy_price = get_cost_price(steam_hash_name, steam_id, weapon_float, order_time)
 
                         # 如果有价格，更新到数据库
                         if buy_price is not None:

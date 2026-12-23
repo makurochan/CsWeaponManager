@@ -5,6 +5,7 @@ import ElementPlus from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import dayjs from 'dayjs'
 import 'dayjs/locale/zh-cn'
+import { Search, User, Lock } from '@element-plus/icons-vue'
 import 'element-plus/dist/index.css'
 import './assets/css/global.css'
 import { watchDeviceType } from './utils/deviceDetect.js'
@@ -55,6 +56,17 @@ window.addEventListener('error', (e) => {
   }
 })
 
+// 页面文件加载失败（多半是系统更新后旧页面引用的文件已不存在）：刷新一次取新版本；
+// 1 分钟内刷新过就不再刷新，避免服务异常时反复刷新
+const PRELOAD_RELOAD_KEY = 'cswm_preload_reload_at'
+window.addEventListener('vite:preloadError', (event) => {
+  const last = Number(sessionStorage.getItem(PRELOAD_RELOAD_KEY)) || 0
+  if (Date.now() - last < 60 * 1000) return
+  sessionStorage.setItem(PRELOAD_RELOAD_KEY, String(Date.now()))
+  event.preventDefault()
+  window.location.reload()
+})
+
 const app = createApp(App)
 
 app.config.errorHandler = (err, vm, info) => {
@@ -79,5 +91,10 @@ watchDeviceType()
 
 app.use(router)
 app.use(ElementPlus, { locale: zhCn })
+
+// 各页面输入框用字符串写法 prefix-icon="Search" 等，需要全局注册才能显示
+app.component('Search', Search)
+app.component('User', User)
+app.component('Lock', Lock)
 
 app.mount('#app')

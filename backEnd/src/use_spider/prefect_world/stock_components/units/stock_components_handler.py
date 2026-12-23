@@ -7,13 +7,18 @@
 import traceback
 from flask import request, jsonify
 from src.db_manager.steam.model import SteamStockComponentsModel
+from src.use_spider.cost_price import get_cost_price
 
 
 class StockComponentsHandler:
 
     @staticmethod
     def batch():
-        """批量插入或更新库存组件数据"""
+        """
+        批量插入或更新库存组件数据
+        replace: {assetid, data_user}（可选）—— items 是该组件的完整内容，写入全部成功后，
+                 在同一事务内删除该组件下本次没有返回的旧物品（已有物品的 buy_price 等用户数据保留）
+        """
         try:
             data = request.get_json()
             if not data or 'items' not in data:
@@ -22,7 +27,10 @@ class StockComponentsHandler:
             items = data.get('items', [])
             if not isinstance(items, list):
                 return jsonify({'code': 400, 'message': 'items 必须是数组类型', 'result': None}), 400
-            if len(items) == 0:
+            replace = data.get('replace') or None
+            if replace and not (replace.get('assetid') and replace.get('data_user')):
+                return jsonify({'code': 400, 'message': 'replace 缺少 assetid 或 data_user', 'result': None}), 400
+            if len(items) == 0 and not replace:
                 return jsonify({'code': 400, 'message': 'items 不能为空', 'result': None}), 400
 
             db_fields = set(SteamStockComponentsModel.get_fields().keys())
@@ -31,7 +39,8 @@ class StockComponentsHandler:
             failed_items = []
 
             from src.db_manager.database import DatabaseManager
-            with DatabaseManager().transaction():
+            db = DatabaseManager()
+            with db.transaction():
                 for item_index, item in enumerate(items):
                     try:
                         filtered_item = {k: (str(v) if v is not None else None) for k, v in item.items() if k in db_fields}
@@ -65,6 +74,17 @@ class StockComponentsHandler:
                     except Exception as e:
                         failed_count += 1
                         failed_items.append({'index': item_index, 'error': str(e)})
+
+                if replace and failed_count == 0:
+                    owner = (str(replace['assetid']), str(replace['data_user']))
+                    current_ids = {str(item['goods_assetid']) for item in items}
+                    rows = db.execute_query(
+                        "SELECT goods_assetid FROM steam_stockComponents WHERE assetid = ? AND data_user = ?", owner)
+                    for (goods_assetid,) in rows:
+                        if str(goods_assetid) not in current_ids:
+                            db.execute_update(
+                                "DELETE FROM steam_stockComponents WHERE goods_assetid = ? AND assetid = ? AND data_user = ?",
+                                (goods_assetid,) + owner)
 
             return jsonify({'code': 0, 'message': 'success', 'result': {'total': total_count, 'success': success_count, 'failed': failed_count, 'insert_count': insert_count, 'update_count': update_count, 'failed_items': failed_items[:20] if failed_items else []}})
 
@@ -146,7 +166,7 @@ class StockComponentsHandler:
     @staticmethod
     def auto_fill_prices(steam_id):
         """自动将 buy 表中的购入价格同步填充到 steam_stockComponents 表
-        根据 steam_hash_name 匹配，将 buy.price 写入 stockComponents.buy_price
+        规则见 cost_price.get_cost_price
         POST /stock_components/auto_fill_prices/<steam_id>
         """
         try:
@@ -155,7 +175,7 @@ class StockComponentsHandler:
 
             # 查询该 steam_id 下所有 buy_price 为空的库存组件
             components = db.execute_query(
-                """SELECT goods_assetid, steam_hash_name
+                """SELECT goods_assetid, steam_hash_name, weapon_float
                    FROM steam_stockComponents
                    WHERE data_user = ? AND (buy_price IS NULL OR buy_price = '')""",
                 (steam_id,)
@@ -170,17 +190,10 @@ class StockComponentsHandler:
                 if not steam_hash_name:
                     continue
 
-                # 从 buy 表按 steam_hash_name 取最新一条购入价格
-                buy_row = db.execute_query(
-                    """SELECT price FROM buy
-                       WHERE steam_hash_name = ? AND price IS NOT NULL
-                       ORDER BY order_time DESC LIMIT 1""",
-                    (steam_hash_name,)
-                )
-                if not buy_row:
+                price = get_cost_price(steam_hash_name, steam_id, row[2])
+                if price is None:
                     continue
 
-                price = buy_row[0][0]
                 affected = db.execute_update(
                     "UPDATE steam_stockComponents SET buy_price = ? WHERE goods_assetid = ?",
                     (price, goods_assetid)

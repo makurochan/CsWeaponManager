@@ -5,7 +5,7 @@
 from flask import jsonify
 from src.units.log import Log
 from src.db_manager.database import DatabaseManager
-from src.units.auto_process.task_scheduler import get_scheduler
+from src.units.auto_process.task_scheduler import get_scheduler, task_config_lock
 import json
 from datetime import datetime
 
@@ -77,51 +77,54 @@ class AutoManagerOps:
         try:
             db = DatabaseManager()
 
-            # 查询当前状态和配置
-            result = db.execute_query(
-                "SELECT status, key1, value FROM config WHERE dataID = ? AND key2 = 'auto_manager'", (task_id,))
+            with task_config_lock:
+                # 查询当前状态和配置
+                result = db.execute_query(
+                    "SELECT status, key1, value FROM config WHERE dataID = ? AND key2 = 'auto_manager'", (task_id,))
 
-            if not result:
-                return jsonify({
-                    'success': False,
-                    'message': '任务不存在'
-                }), 404
+                if not result:
+                    return jsonify({
+                        'success': False,
+                        'message': '任务不存在'
+                    }), 404
 
-            current_status = result[0][0]
-            automate_type = result[0][1]
-            new_status = '0' if current_status == '1' else '1'
+                current_status = result[0][0]
+                automate_type = result[0][1]
+                new_status = '0' if current_status == '1' else '1'
 
-            # 如果是启动任务,需要设置下次执行时间
-            if new_status == '1':
-                try:
-                    config = json.loads(result[0][2]) if result[0][2] else {}
+                # 如果是启动任务,需要设置下次执行时间
+                if new_status == '1':
+                    try:
+                        config = json.loads(result[0][2]) if result[0][2] else {}
                     
-                    # 启动前校验依赖数据源状态
-                    valid, reason = AutoManagerOps._validate_task_source_enabled(automate_type, config)
-                    if not valid:
-                        return jsonify({
-                            'success': False,
-                            'message': reason
-                        }), 400
+                        # 启动前校验依赖数据源状态
+                        valid, reason = AutoManagerOps._validate_task_source_enabled(automate_type, config)
+                        if not valid:
+                            return jsonify({
+                                'success': False,
+                                'message': reason
+                            }), 400
                     
-                    interval = config.get('interval', 30)
+                        interval = config.get('interval', 30)
 
-                    # 计算下次执行时间(立即执行,设置为当前时间)
-                    next_run = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-                    config['nextRun'] = next_run
+                        # 计算下次执行时间(立即执行,设置为当前时间)
+                        next_run = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                        config['nextRun'] = next_run
+                        # 重新启用后失败次数从头计，再次连续失败时能重新提醒
+                        config['failCount'] = 0
 
-                    config_json = json.dumps(config, ensure_ascii=False)
-                    update_sql = "UPDATE config SET status = ?, value = ? WHERE dataID = ? AND key2 = 'auto_manager'"
-                    update_params = (new_status, config_json, task_id)
-                except Exception as e:
-                    Log().write_log(f"设置下次执行时间失败: {str(e)}", 'error')
+                        config_json = json.dumps(config, ensure_ascii=False)
+                        update_sql = "UPDATE config SET status = ?, value = ? WHERE dataID = ? AND key2 = 'auto_manager'"
+                        update_params = (new_status, config_json, task_id)
+                    except Exception as e:
+                        Log().write_log(f"设置下次执行时间失败: {str(e)}", 'error')
+                        update_sql = "UPDATE config SET status = ? WHERE dataID = ? AND key2 = 'auto_manager'"
+                        update_params = (new_status, task_id)
+                else:
                     update_sql = "UPDATE config SET status = ? WHERE dataID = ? AND key2 = 'auto_manager'"
                     update_params = (new_status, task_id)
-            else:
-                update_sql = "UPDATE config SET status = ? WHERE dataID = ? AND key2 = 'auto_manager'"
-                update_params = (new_status, task_id)
 
-            db.execute_update(update_sql, update_params)
+                db.execute_update(update_sql, update_params)
             update_result = True
 
             if update_result is True:

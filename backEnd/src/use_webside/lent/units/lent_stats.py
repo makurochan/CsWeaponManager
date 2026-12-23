@@ -4,6 +4,7 @@ Lent 页面统计模块
 """
 from flask import jsonify, request
 from src.db_manager.database import DatabaseManager
+from src.use_spider.trade_status import LEASE_STATS_COLUMNS
 from .lent_data import LentData
 
 
@@ -18,14 +19,7 @@ class LentStats:
 
             sql = f"""
             SELECT
-                COUNT(*) as total_count,
-                COALESCE(SUM(price * total_Lease_Days), 0) as total_amount,
-                COALESCE(AVG(price), 0) as avg_price,
-                COALESCE(SUM(total_Lease_Days), 0) as total_lease_days,
-                COALESCE(AVG(total_Lease_Days), 0) as avg_lease_days,
-                COUNT(CASE WHEN status = '租赁中' THEN 1 END) as renting_count,
-                COUNT(CASE WHEN status = '已完成' THEN 1 END) as completed_count,
-                COUNT(CASE WHEN status = '已取消' THEN 1 END) as cancelled_count
+                {LEASE_STATS_COLUMNS.strip()}
             FROM lent
             {where_clause}
             """
@@ -66,16 +60,9 @@ class LentStats:
     def get_lent_stats_by_time_range(start_date, end_date):
         """按时间范围获取出租统计"""
         try:
-            sql = """
+            sql = f"""
             SELECT
-                COUNT(*) as total_count,
-                COALESCE(SUM(price * total_Lease_Days), 0) as total_amount,
-                COALESCE(AVG(price), 0) as avg_price,
-                COALESCE(SUM(total_Lease_Days), 0) as total_lease_days,
-                COALESCE(AVG(total_Lease_Days), 0) as avg_lease_days,
-                COUNT(CASE WHEN status = '租赁中' THEN 1 END) as renting_count,
-                COUNT(CASE WHEN status = '已完成' THEN 1 END) as completed_count,
-                COUNT(CASE WHEN status = '已取消' THEN 1 END) as cancelled_count
+                {LEASE_STATS_COLUMNS.strip()}
             FROM lent
             WHERE lean_start_time BETWEEN ? AND ?
             """
@@ -144,14 +131,7 @@ class LentStats:
 
             sql = f"""
             SELECT
-                COUNT(*) as total_count,
-                COALESCE(SUM(price * total_Lease_Days), 0) as total_amount,
-                COALESCE(AVG(price), 0) as avg_price,
-                COALESCE(SUM(total_Lease_Days), 0) as total_lease_days,
-                COALESCE(AVG(total_Lease_Days), 0) as avg_lease_days,
-                COUNT(CASE WHEN status = '租赁中' THEN 1 END) as renting_count,
-                COUNT(CASE WHEN status = '已完成' THEN 1 END) as completed_count,
-                COUNT(CASE WHEN status = '已取消' THEN 1 END) as cancelled_count
+                {LEASE_STATS_COLUMNS.strip()}
             FROM lent
             {where_clause}
             """

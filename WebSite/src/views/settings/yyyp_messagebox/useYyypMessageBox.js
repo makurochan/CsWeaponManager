@@ -44,16 +44,14 @@ export function useYyypMessageBox() {
     }
   }
 
-  const handleSearch = async () => {
-    if (!searchText.value.trim()) {
-      ElMessage.warning('请输入搜索关键词')
-      return
-    }
+  // 当前列表的加载方式：翻页、改每页条数时沿用同一个搜索 / 筛选条件
+  let loadCurrentView = fetchMessages
 
+  const searchMessages = async (url, conditions, errorText) => {
     loading.value = true
     try {
-      const response = await axios.post(apiUrls.searchMessageByKeyword(), {
-        keyword: searchText.value,
+      const response = await axios.post(url, {
+        ...conditions,
         page: currentPage.value,
         page_size: pageSize.value
       })
@@ -64,74 +62,51 @@ export function useYyypMessageBox() {
         ElMessage.error(response.data.message || '搜索失败')
       }
     } catch (error) {
-      console.error('搜索失败:', error)
-      ElMessage.error('搜索失败')
+      console.error(`${errorText}:`, error)
+      ElMessage.error(errorText)
     } finally {
       loading.value = false
     }
+  }
+
+  // 切换加载方式并从第 1 页开始
+  const switchView = (loader) => {
+    loadCurrentView = loader
+    currentPage.value = 1
+    return loader()
+  }
+
+  const handleSearch = () => {
+    const keyword = searchText.value
+    if (!keyword.trim()) {
+      ElMessage.warning('请输入搜索关键词')
+      return
+    }
+    return switchView(() => searchMessages(apiUrls.searchMessageByKeyword(), { keyword }, '搜索失败'))
   }
 
   const handleClearSearch = () => {
     searchText.value = ''
     messageTypeFilter.value = []
     dateRange.value = null
-    currentPage.value = 1
-    fetchMessages()
+    switchView(fetchMessages)
   }
 
-  const handleTypeChange = async () => {
+  const handleTypeChange = () => {
     if (messageTypeFilter.value.length === 0) {
-      fetchMessages()
-      return
+      return switchView(fetchMessages)
     }
-
-    loading.value = true
-    try {
-      const response = await axios.post(apiUrls.searchMessageByType(), {
-        message_types: messageTypeFilter.value,
-        page: currentPage.value,
-        page_size: pageSize.value
-      })
-      if (response.data.success) {
-        messageData.value = response.data.data
-        totalItems.value = response.data.total || 0
-      } else {
-        ElMessage.error(response.data.message || '搜索失败')
-      }
-    } catch (error) {
-      console.error('按类型搜索失败:', error)
-      ElMessage.error('按类型搜索失败')
-    } finally {
-      loading.value = false
-    }
+    const message_types = [...messageTypeFilter.value]
+    return switchView(() => searchMessages(apiUrls.searchMessageByType(), { message_types }, '按类型搜索失败'))
   }
 
-  const handleTimeSearch = async () => {
+  const handleTimeSearch = () => {
     if (!dateRange.value || dateRange.value.length !== 2) {
       ElMessage.warning('请选择时间范围')
       return
     }
-
-    loading.value = true
-    try {
-      const response = await axios.post(apiUrls.searchMessageByTime(), {
-        start_date: dateRange.value[0],
-        end_date: dateRange.value[1],
-        page: currentPage.value,
-        page_size: pageSize.value
-      })
-      if (response.data.success) {
-        messageData.value = response.data.data
-        totalItems.value = response.data.total || 0
-      } else {
-        ElMessage.error(response.data.message || '搜索失败')
-      }
-    } catch (error) {
-      console.error('按时间搜索失败:', error)
-      ElMessage.error('按时间搜索失败')
-    } finally {
-      loading.value = false
-    }
+    const [start_date, end_date] = dateRange.value
+    return switchView(() => searchMessages(apiUrls.searchMessageByTime(), { start_date, end_date }, '按时间搜索失败'))
   }
 
   const handleDateRangeChange = (value) => {
@@ -140,13 +115,13 @@ export function useYyypMessageBox() {
 
   const handleCurrentChange = (page) => {
     currentPage.value = page
-    fetchMessages()
+    loadCurrentView()
   }
 
   const handleSizeChange = (size) => {
     pageSize.value = size
     currentPage.value = 1
-    fetchMessages()
+    loadCurrentView()
   }
 
   const getMessageTypeColor = (type) => {

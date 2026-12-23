@@ -12,8 +12,9 @@ class SellQuery:
     def select_apex_time(data_user):
         """获取指定用户最新销售记录时间，供 Spider 判断增量同步起点"""
         try:
+            # 被买断的记录由租出订单同步而来，时间是租赁开始时间，不能作为出售列表的增量起点
             records = YyypSellModel.find_all(
-                "data_user = ? ORDER BY order_time DESC",
+                "data_user = ? AND (status_sub IS NULL OR status_sub != '被买断') ORDER BY order_time DESC",
                 (data_user,),
                 limit=1
             )

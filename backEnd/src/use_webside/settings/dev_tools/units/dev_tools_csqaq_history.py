@@ -9,8 +9,9 @@ import json
 import threading
 from datetime import datetime
 
-import requests
 from flask import Response, jsonify, request, stream_with_context
+
+from src.units.local_http import local_request
 
 SPIDER_CHART_URL = "http://127.0.0.1:9002/spiderApiV2/src/web_site/csqaq/units/QAQ_API/weapon_info/chart"
 
@@ -46,7 +47,7 @@ def _fetch_chart(good_id, key, platform, period, timeout=120):
     :return: (success, [(date_str, value)], message)
     """
     try:
-        resp = requests.post(SPIDER_CHART_URL, json={
+        resp = local_request('POST', SPIDER_CHART_URL, json={
             'good_id': int(good_id),
             'key': key,
             'platform': int(platform),

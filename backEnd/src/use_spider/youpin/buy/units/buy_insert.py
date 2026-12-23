@@ -190,9 +190,13 @@ class BuyInsert:
         """更新购买订单状态（同时更新 yyyp_buy 和 buy 主表）"""
         try:
             data = request.get_json()
-            weapon_ID = data['ID']
-            weapon_status = data['weapon_status']
+            weapon_ID = data.get('ID')
+            weapon_status = data.get('weapon_status')
             weapon_status_sub = data.get('weapon_status_sub')
+
+            # 平台详情取不到状态时会传空值，不能用它覆盖已有状态
+            if not weapon_ID or not weapon_status or weapon_status == 'NULL':
+                return jsonify({'success': False, 'error': '缺少必需参数ID或weapon_status'}), 400
 
             yyyp_record = YyypBuyModel.find_by_id(ID=weapon_ID)
             if yyyp_record:

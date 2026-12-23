@@ -16,6 +16,8 @@ import traceback
 
 # scrypt 参数（n=2^14, r=8, p=1 约需 16MB 内存）
 _SCRYPT_N, _SCRYPT_R, _SCRYPT_P, _SCRYPT_DKLEN = 2 ** 14, 8, 1, 32
+# 同时进行的 scrypt 计算数上限，避免并发请求耗尽内存和 CPU
+_scrypt_slots = threading.BoundedSemaphore(2)
 
 # 登录失败节流：同一来源连续失败 5 次锁 5 分钟（进程内字典）
 _FAIL_LIMIT = 5
@@ -53,7 +55,8 @@ class SystemSettingsLogin:
     def _hash_password(password):
         """scrypt 哈希（随机盐），格式 scrypt$<salt_hex>$<hash_hex>"""
         salt = os.urandom(16)
-        digest = hashlib.scrypt(password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=_SCRYPT_DKLEN)
+        with _scrypt_slots:
+            digest = hashlib.scrypt(password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=_SCRYPT_DKLEN)
         return f"scrypt${salt.hex()}${digest.hex()}"
 
     @staticmethod
@@ -64,8 +67,9 @@ class SystemSettingsLogin:
         if hashed.startswith('scrypt$'):
             try:
                 _, salt_hex, hash_hex = hashed.split('$', 2)
-                digest = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt_hex),
-                                        n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=len(bytes.fromhex(hash_hex)))
+                with _scrypt_slots:
+                    digest = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt_hex),
+                                            n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=len(bytes.fromhex(hash_hex)))
             except (ValueError, TypeError):
                 return False, False
             return hmac.compare_digest(digest.hex(), hash_hex), False
@@ -99,24 +103,22 @@ class SystemSettingsLogin:
         return addr
 
     @staticmethod
-    def _locked_seconds(key):
-        """该来源还要锁多少秒（0 表示未锁定）"""
+    def _begin_attempt(key):
+        """
+        校验密码前调用：已锁定返回还要锁多少秒，否则先按一次失败计数并返回 0（校验通过后由 _record_success 清零）。
+        检查和计数必须在同一把锁内完成：分成两步时，并发请求能在计数前全部通过检查，绕过次数限制
+        """
         with _fail_lock:
             record = _fail_records.get(key)
             if record and record[1] > time.time():
                 return int(record[1] - time.time()) + 1
-            return 0
-
-    @staticmethod
-    def _record_failure(key):
-        with _fail_lock:
-            record = _fail_records.get(key)
-            if not record or (record[1] and record[1] <= time.time()):
+            if not record or record[1]:
                 record = [0, 0]
             record[0] += 1
             if record[0] >= _FAIL_LIMIT:
                 record[1] = time.time() + _LOCK_SECONDS
             _fail_records[key] = record
+            return 0
 
     @staticmethod
     def _record_success(key):
@@ -203,11 +205,10 @@ class SystemSettingsLogin:
                                or bool(allow_external_access) != external_on)
             if login_on and security_change:
                 client = SystemSettingsLogin._client_key()
-                locked = SystemSettingsLogin._locked_seconds(client)
+                locked = SystemSettingsLogin._begin_attempt(client)
                 if locked:
                     return SystemSettingsLogin._locked_response(locked)
                 if not SystemSettingsLogin._check_password(db, current_password):
-                    SystemSettingsLogin._record_failure(client)
                     Log().write_log(f"保存登录设置被拒绝: 当前密码错误 - 来源 {client}", 'warning')
                     return jsonify({
                         'success': False,
@@ -272,14 +273,13 @@ class SystemSettingsLogin:
                 }), 403
 
             client = SystemSettingsLogin._client_key()
-            locked = SystemSettingsLogin._locked_seconds(client)
+            locked = SystemSettingsLogin._begin_attempt(client)
             if locked:
                 return SystemSettingsLogin._locked_response(locked)
 
             stored_username = SystemSettingsLogin._get_config_value(db, 'user', 'username', '')
 
             if username != stored_username:
-                SystemSettingsLogin._record_failure(client)
                 Log().write_log(f"登录失败: 用户名错误 - {username} - 来源 {client}", 'warning')
                 return jsonify({
                     'success': False,
@@ -287,7 +287,6 @@ class SystemSettingsLogin:
                 }), 401
 
             if not SystemSettingsLogin._check_password(db, password):
-                SystemSettingsLogin._record_failure(client)
                 Log().write_log(f"登录失败: 密码错误 - 用户: {username} - 来源 {client}", 'warning')
                 return jsonify({
                     'success': False,

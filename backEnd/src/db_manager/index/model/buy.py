@@ -181,6 +181,15 @@ class BuyModel(BaseModel):
             {
                 'name': 'buy_idx_item_price',
                 'columns': ['item_name', 'price']
+            },
+            # 库存自动填充购入价：按 steam_hash_name 查最近的买入
+            {
+                'name': 'buy_idx_hash_time',
+                'columns': ['steam_hash_name', 'order_time']
+            },
+            {
+                'name': 'buy_idx_order_time',
+                'columns': ['order_time']
             }
         ]
     

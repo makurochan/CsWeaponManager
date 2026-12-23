@@ -54,6 +54,21 @@ if not defined NEED_PIP (
     python -c "import flask, flask_cors" >nul 2>&1
     if errorlevel 1 set "NEED_PIP=1"
 )
+:: requirements.txt 与上次装好时留在环境里的副本不一致（更新代码后新增或升级了依赖）时补装；
+:: 补装失败（例如断网）只提示，不拦启动
+set "REQ_MARK=%CONDA_PREFIX%\cswm_requirements.txt"
+if not defined NEED_PIP (
+    fc /b "%~dp0requirements.txt" "%REQ_MARK%" >nul 2>&1
+    if errorlevel 1 (
+        echo [信息] requirements.txt 有变化，正在补装 Python 依赖...
+        python -m pip install -r "%~dp0requirements.txt"
+        if errorlevel 1 (
+            echo [警告] 补装依赖失败，部分功能可能不可用，下次启动会重试
+        ) else (
+            copy /y "%~dp0requirements.txt" "%REQ_MARK%" >nul
+        )
+    )
+)
 if defined NEED_PIP (
     echo [信息] 正在安装 Python 依赖...
     python -m pip install -r "%~dp0requirements.txt"
@@ -62,6 +77,7 @@ if defined NEED_PIP (
         pause
         exit /b 1
     )
+    copy /y "%~dp0requirements.txt" "%REQ_MARK%" >nul
 )
 
 cd /d "%~dp0backEnd"

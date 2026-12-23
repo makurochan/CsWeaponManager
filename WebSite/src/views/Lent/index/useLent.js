@@ -444,7 +444,7 @@ export function useLent() {
       status: statusFilter.value && statusFilter.value !== 'all' ? statusFilter.value : null,
       status_sub: statusSubFilter.value && statusSubFilter.value !== 'all' ? statusSubFilter.value : null,
       platform: platformFilter.value && platformFilter.value !== 'all' ? platformFilter.value : null,
-      lenter_name: lenterFilter.value && lenterFilter.value !== 'all' ? lenterFilter.value : null,
+      data_user: lenterFilter.value && lenterFilter.value !== 'all' ? lenterFilter.value : null,
       weapon_types: weaponTypeFilter.value && weaponTypeFilter.value.length > 0 ? weaponTypeFilter.value : null,
       float_ranges: floatRangeFilter.value && floatRangeFilter.value.length > 0 ? floatRangeFilter.value : null,
       search: keywordOverride !== null
@@ -655,26 +655,22 @@ export function useLent() {
     statusSubFilter.value = ''
     statusSubList.value = []
 
-    // 如果是搜索模式，只需要更新分页，不需要重新加载数据
-    if (isSearchMode.value && searchText.value.trim()) {
-      await loadStatusSubList()
-      // 状态变更会自动通过computed属性重新计算filteredLentData
-      return
-    } else {
-      // 非搜索模式，并行加载数据
-      await Promise.all([
-        loadStatusSubList(),
-        loadLentData(),
-        loadFilteredStats()
-      ])
-    }
+    // 关键词搜索的结果是按当时的筛选条件查的，条件变化后要重新查询
+    isSearchMode.value = false
+    await Promise.all([
+      loadStatusSubList(),
+      loadLentData(),
+      loadFilteredStats()
+    ])
   }
+
   const handleStatusSubChange = async () => {
     currentPage.value = 1
     // 空子状态表示全部
     if (!statusSubFilter.value) {
       statusSubFilter.value = ''
     }
+    isSearchMode.value = false
     // 优化：并行加载
     await Promise.all([
       loadLentData(),
@@ -684,6 +680,7 @@ export function useLent() {
 
   const handlePlatformChange = async () => {
     currentPage.value = 1
+    isSearchMode.value = false
     // 优化：并行加载
     await Promise.all([
       loadLentData(),
@@ -693,6 +690,7 @@ export function useLent() {
 
   const handleLenterChange = async () => {
     currentPage.value = 1
+    isSearchMode.value = false
     // 优化：并行加载
     await Promise.all([
       loadLentData(),

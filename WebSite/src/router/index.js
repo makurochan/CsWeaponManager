@@ -301,7 +301,7 @@ router.beforeEach(async (to, from, next) => {
     return
   }
 
-  // 已确认过登录状态的会话内跳转不再请求服务端：会话中途失效时接口会返回 401，由下方拦截器跳回登录页
+  // 已确认过登录状态的会话内跳转不再请求服务端：会话中途失效时接口会返回 401，由下方的 401 处理跳回登录页
   if (authVerified) {
     next()
     return
@@ -320,16 +320,44 @@ router.beforeEach(async (to, from, next) => {
   next('/login')
 })
 
-// 接口返回 401（会话失效）时回到登录页
+// 接口返回 401 时回到登录页。
+// Spider 在平台账号（BUFF / 悠悠等）登录失效时也返回 401，所以先向服务端确认本站会话确实失效再跳转
+let sessionCheck = null
+function handleUnauthorized() {
+  if (sessionCheck || router.currentRoute.value.path === '/login') return
+  sessionCheck = checkLoginStatus()
+    .then(({ required, sessionValid }) => {
+      if (!required || sessionValid || router.currentRoute.value.path === '/login') return
+      clearLocalLoginState()
+      return router.push('/login')
+    })
+    .finally(() => {
+      sessionCheck = null
+    })
+}
+
 axios.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401 && router.currentRoute.value.path !== '/login') {
-      clearLocalLoginState()
-      router.push('/login')
-    }
+    if (error.response?.status === 401) handleUnauthorized()
     return Promise.reject(error)
   }
 )
+
+// 不少页面直接用 fetch 请求，axios 拦截器管不到，这里统一处理（只看同源的 /api、/spider）
+const isApiRequest = (input) => {
+  try {
+    const url = new URL(input instanceof Request ? input.url : input, window.location.href)
+    return url.origin === window.location.origin && /^\/(api|spider)\//.test(url.pathname)
+  } catch {
+    return false
+  }
+}
+const nativeFetch = window.fetch.bind(window)
+window.fetch = async (input, init) => {
+  const response = await nativeFetch(input, init)
+  if (response.status === 401 && isApiRequest(input)) handleUnauthorized()
+  return response
+}
 
 export default router

@@ -477,31 +477,6 @@ export function useSearchPendant() {
   const buyingYYYP = ref(false)
   const currentYYYPItem = ref(null)
 
-  // 悠悠有品购买表单
-  const yyypBuyForm = ref({
-    autoConfirmPayment: true,
-    pollPayment: true,
-    paymentChannel: 'balance'
-  })
-
-  // 过滤支付方式列表，只显示有品余额
-  const filteredYYYPPayList = computed(() => {
-    if (!yyypBuyDetail.value?.payList) return []
-    return yyypBuyDetail.value.payList.filter(pay => pay.channelId === 100)
-  })
-
-  // 判断悠悠有品余额是否充足
-  const isYYYPBalanceSufficient = computed(() => {
-    if (!yyypBuyDetail.value?.commodity) return false
-    if (filteredYYYPPayList.value.length === 0) return false
-
-    const balance = filteredYYYPPayList.value[0].balance || 0
-    const price = yyypBuyDetail.value.commodity.commodityConversionPrice ||
-                  (yyypBuyDetail.value.commodity.commodityPrice / 100) || 0
-
-    return balance >= price
-  })
-
   // 工具与配置区域联动折叠状态
   const isConfigSectionsCollapsed = ref(false)
   const isSearchResultsCollapsed = ref(false)  // 搜索结果列表折叠状态
@@ -803,6 +778,21 @@ const buildCustomConfig = () => ({
   '是否授权': true
 })
 
+// 自动购买的单笔最高价（元），与按价格区间查询的最高价是同一个字段；未填返回 null
+const getPriceMax = () => {
+  const value = Number(crawlForm.value.priceMax)
+  return value > 0 ? value : null
+}
+
+// 自动购买必须限定单笔最高价，否则 Spider 会拒绝购买
+const checkAutoBuyPriceMax = (config) => {
+  if (!config['是否自动购买'] || getPriceMax() !== null) return true
+  ElMessage.warning(crawlForm.value.searchMode === 'by_price_range'
+    ? '已开启自动购买，请填写价格区间的最高价格（同时作为单笔最高价）'
+    : '已开启自动购买，请填写单笔最高价')
+  return false
+}
+
 const validateCustomConfig = () => {
   const config = buildCustomConfig()
 
@@ -941,6 +931,7 @@ const startCrawl = async () => {
     return
   }
   const customConfig = customConfigResult.config
+  if (!checkAutoBuyPriceMax(customConfig)) return
 
   // 确认对话框
   try {
@@ -973,6 +964,9 @@ const startCrawl = async () => {
 
     confirmMessage += `\n查询间隔: ${escapeHtml(customConfig['饰品自动查询间隔'])} 秒`
     confirmMessage += `\n自动购买: ${customConfig['是否自动购买'] ? '是' : '否'}`
+    if (customConfig['是否自动购买']) {
+      confirmMessage += `<br>单笔最高价: ${getPriceMax()} 元，收益超过 ${escapeHtml(customConfig['自动购买阈值'])} 元时用购买账号自动付款<br>`
+    }
     // confirmMessage += `\n最大差价百分比: ${customConfig['最大差价百分比']}%`  // 已废弃
     confirmMessage += `\n最大溢价: ${escapeHtml(customConfig['最大溢价'])} 元`
     confirmMessage += `\n印花板: ${customConfig['印花板'] ? '是' : '否'}`
@@ -1068,10 +1062,16 @@ const startCrawl = async () => {
       最大溢价: customConfig['最大溢价'],
       饰品自动查询间隔: customConfig['饰品自动查询间隔'],
       是否自动购买: customConfig['是否自动购买'],
+      自动购买阈值: customConfig['自动购买阈值'],
       印花板: customConfig['印花板'],
       高光: customConfig['高光'],
       收益不少于: customConfig['收益不少于'],
       在售不少于: customConfig['在售不少于']
+    }
+
+    // 单笔最高价：两种查询模式都要传，自动购买时作为付款上限
+    if (getPriceMax() !== null) {
+      spiderConfig.price_max = getPriceMax()
     }
 
     // 根据查询模式添加不同的参数
@@ -1097,6 +1097,7 @@ const startCrawl = async () => {
 
     const requestData = {
       steamId: crawlForm.value.crawlAccountId,
+      buySteamId: crawlForm.value.steamId,  // 自动购买的付款账号
       spider_config: spiderConfig
     }
 
@@ -1114,15 +1115,15 @@ const startCrawl = async () => {
     )
 
 
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`)
+    // 参数错误时接口返回 4xx，原因在 message 里
+    const result = await response.json().catch(() => null)
+
+    if (!response.ok || !result?.success) {
+      throw new Error(result?.message || `启动搜索失败（HTTP ${response.status}）`)
     }
 
-    const result = await response.json()
-
-    if (!result.success) {
-      throw new Error(result.message || '启动搜索失败')
-    }
+    // 接口可能在搜索跑完后才返回，此时轮询已处理过完成状态，不能再改回「运行中」
+    if (!isCrawling.value) return
 
     // 任务已启动，开始轮询进度
     ElMessage.success('搜索任务已启动')
@@ -1303,11 +1304,11 @@ const selectConfig = async (configId) => {
       const weaponId = valueObj.weapon_id || []
       const priceMin = valueObj.price_min !== undefined ? valueObj.price_min : null
       const priceMax = valueObj.price_max !== undefined ? valueObj.price_max : null
-      const steamId = valueObj.steam_id || ''
+      const steamId = valueObj.buy_steam_id || valueObj.steam_id || ''  // 购买账号，旧配置只有 steam_id
 
 
       // 移除已提取的字段，剩余的作为自定义配置
-      const { weapon_id, steam_id, crawl_account_id, search_mode, weapon_type, price_min, price_max, ...restConfig } = valueObj
+      const { weapon_id, steam_id, buy_steam_id, crawl_account_id, search_mode, weapon_type, price_min, price_max, ...restConfig } = valueObj
 
       // 构建新的表单数据
       const newFormData = {
@@ -1443,7 +1444,9 @@ const autoSaveConfig = async () => {
 
     const valueObj = {
       steam_id: crawlForm.value.steamId,
+      buy_steam_id: crawlForm.value.steamId,
       crawl_account_id: crawlForm.value.crawlAccountId,
+      price_max: getPriceMax(),
       search_mode: crawlForm.value.searchMode,
       weapon_type: crawlForm.value.weaponType || [],
       ...customConfigResult.config
@@ -1454,7 +1457,6 @@ const autoSaveConfig = async () => {
       valueObj.weapon_id = crawlForm.value.weaponId
     } else if (crawlForm.value.searchMode === 'by_price_range') {
       valueObj.price_min = crawlForm.value.priceMin
-      valueObj.price_max = crawlForm.value.priceMax
     }
 
     const key2 = crawlForm.value.platformType
@@ -1470,6 +1472,9 @@ const autoSaveConfig = async () => {
     const response = await axios.post(apiUrls.configUpdate(), configData)
     
     if (response.data.success) {
+      // 同步本地副本，否则保存搜索状态时会用旧内容覆盖刚改的配置
+      const saved = savedConfigs.value.find(c => c.id === configData.id)
+      if (saved) saved.value = configData.value
     }
   } catch (error) {
     console.error('自动保存失败:', error)
@@ -1564,7 +1569,8 @@ const saveConfig = async () => {
     }
 
     // 构建 value 对象
-    let valueObj = { ...customConfigResult.config }
+    if (!checkAutoBuyPriceMax(customConfigResult.config)) return
+    let valueObj = { ...customConfigResult.config, price_max: getPriceMax() }
 
     // 添加查询模式和武器类型
     valueObj.search_mode = crawlForm.value.searchMode
@@ -1579,12 +1585,12 @@ const saveConfig = async () => {
     } else if (crawlForm.value.searchMode === 'by_price_range') {
       // 保存价格区间
       valueObj.price_min = crawlForm.value.priceMin
-      valueObj.price_max = crawlForm.value.priceMax
     }
 
     // 添加其他必要字段
     if (crawlForm.value.steamId) {
       valueObj.steam_id = crawlForm.value.steamId
+      valueObj.buy_steam_id = crawlForm.value.steamId
     }
     if (crawlForm.value.crawlAccountId) {
       valueObj.crawl_account_id = crawlForm.value.crawlAccountId
@@ -1905,7 +1911,11 @@ const loadMoreWeapons = async () => {
 
 // 页面滚动事件处理
 let scrollTimer = null
-const handlePageScroll = () => {
+// 页面的滚动容器是 #app 而不是 window，scroll 不冒泡，只能在捕获阶段监听
+const handlePageScroll = (event) => {
+  const scroller = event.target
+  if (scroller.id !== 'app') return
+
   // 如果没有搜索结果，不处理滚动
   if (weaponSearchResults.value.length === 0) {
     return
@@ -1922,10 +1932,7 @@ const handlePageScroll = () => {
   }
   
   scrollTimer = setTimeout(() => {
-    const scrollTop = window.pageYOffset || document.documentElement.scrollTop
-    const scrollHeight = document.documentElement.scrollHeight
-    const clientHeight = window.innerHeight
-    const distanceToBottom = scrollHeight - scrollTop - clientHeight
+    const distanceToBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
     
     
     // 滚动到底部触发加载更多（距离底部200px时触发）
@@ -2143,9 +2150,13 @@ const clearAllWeaponIds = async () => {
   }
 }
 
+// 打开购买确认对话框的序号：换了商品后，旧详情一律作废，避免用旧商品的价格买新商品
+let yyypBuyToken = 0
+
 // 打开购买确认对话框（根据平台类型调用不同的接口）
 const openYYYPBuyDialog = async (item) => {
-  if (!item || !item.id) {
+  if (buyingYYYP.value) return
+  if (!item?.id) {
     ElMessage.warning('商品信息不完整')
     return
   }
@@ -2156,34 +2167,36 @@ const openYYYPBuyDialog = async (item) => {
     ElMessage.warning('未选择平台类型')
     return
   }
+  if (platformType === 'buff') {
+    // BUFF：接口待实现
+    ElMessage.warning('BUFF购买接口暂未实现')
+    return
+  }
+  if (platformType !== 'youpin') {
+    ElMessage.warning(`不支持的平台类型: ${platformType}`)
+    return
+  }
+  if (!crawlForm.value.steamId) {
+    ElMessage.warning('请先选择购买账号')
+    return
+  }
 
+  const token = ++yyypBuyToken
   currentYYYPItem.value = item
   yyypBuyDialogVisible.value = true
   yyypBuyDetailLoading.value = true
   yyypBuyDetail.value = null
 
   try {
-    let response
-
-    if (platformType === 'youpin') {
-      // 悠悠有品：使用在售商品详情API
-      response = await axios.post(
-        `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/getWeaponDetail`,
-        {
-          steamId: '',
-          commodityId: item.id.toString()
-        }
-      )
-    } else if (platformType === 'buff') {
-      // BUFF：接口待实现
-      ElMessage.warning('BUFF购买接口暂未实现')
-      yyypBuyDialogVisible.value = false
-      return
-    } else {
-      ElMessage.warning(`不支持的平台类型: ${platformType}`)
-      yyypBuyDialogVisible.value = false
-      return
-    }
+    // 只查详情，不下单；订单在确认付款时才创建
+    const response = await axios.post(
+      `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/getWeaponDetail`,
+      {
+        steamId: crawlForm.value.steamId,
+        commodityId: item.id.toString()
+      }
+    )
+    if (token !== yyypBuyToken) return
 
     if (response.data.success) {
       yyypBuyDetail.value = response.data.data
@@ -2191,177 +2204,98 @@ const openYYYPBuyDialog = async (item) => {
       throw new Error(response.data.message || '获取商品详情失败')
     }
   } catch (error) {
+    if (token !== yyypBuyToken) return
     console.error('获取商品详情失败:', error)
-    ElMessage.error(error.message || '获取商品详情失败')
+    ElMessage.error(error.response?.data?.message || error.message || '获取商品详情失败')
     yyypBuyDialogVisible.value = false
   } finally {
-    yyypBuyDetailLoading.value = false
+    if (token === yyypBuyToken) yyypBuyDetailLoading.value = false
   }
 }
 
-// 确认购买商品（根据平台类型调用不同的接口）
+// 确认购买：confirmPayment 会完成 下单 → 校验价格和余额 → 余额支付
 const confirmYYYPBuy = async () => {
-  if (!currentYYYPItem.value || !yyypBuyDetail.value) {
+  if (buyingYYYP.value) return
+  const item = currentYYYPItem.value
+  const commodity = yyypBuyDetail.value?.commodity
+  if (!item || !commodity) {
     ElMessage.error('商品信息不完整')
     return
   }
 
-  // 检查平台类型
-  const platformType = crawlForm.value.platformType
-  if (!platformType) {
-    ElMessage.error('未选择平台类型')
-    return
-  }
-
-  const commodity = yyypBuyDetail.value.commodity
-  if (!commodity) {
-    ElMessage.error('商品详情缺失')
-    return
-  }
-
-  // 获取商品价格
-  const price = commodity.commodityConversionPrice || commodity.commodityPrice
+  // commodityConversionPrice 单位是元，commodityPrice 单位是分
+  const price = commodity.commodityConversionPrice || (commodity.commodityPrice ? commodity.commodityPrice / 100 : 0)
   if (!price) {
     ElMessage.error('商品价格缺失')
     return
   }
-
-  // 确认对话框
-  try {
-    await ElMessageBox.confirm(
-      `确认购买 ${commodity.commodityName}？\n价格: ¥${price}`,
-      '确认购买',
-      {
-        confirmButtonText: '确认',
-        cancelButtonText: '取消',
-        type: 'warning'
-      }
-    )
-  } catch {
+  const steamId = crawlForm.value.steamId
+  if (!steamId) {
+    ElMessage.warning('请先选择购买账号')
     return
   }
 
   buyingYYYP.value = true
-
   try {
-    let response
-
-    if (platformType === 'youpin') {
-      // 悠悠有品：在售商品购买流程
-      const orderNo = yyypBuyDetail.value.orderNo
-      const waitPaymentDataNo = yyypBuyDetail.value.waitPaymentDataNo
-
-      if (!orderNo || !waitPaymentDataNo) {
-        ElMessage.error('订单信息不完整')
-        return
-      }
-
-      const url = `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/confirmPayment`
-      response = await axios.post(url, {
-        steamId: crawlForm.value.steamId || '',
-        orderNo: orderNo,
-        waitPaymentDataNo: waitPaymentDataNo,
-        paymentAmount: price,
-        autoConfirmPayment: yyypBuyForm.value.autoConfirmPayment,
-        paymentChannel: yyypBuyForm.value.paymentChannel || 'balance',
-        pollPayment: yyypBuyForm.value.pollPayment
-      })
-    } else if (platformType === 'buff') {
-      // BUFF：接口待实现
-      ElMessage.warning('BUFF购买接口暂未实现')
-      buyingYYYP.value = false
-      return
-    } else {
-      ElMessage.error(`不支持的平台类型: ${platformType}`)
-      buyingYYYP.value = false
-      return
-    }
-
-    if (response.data.success) {
-      // 购买成功 - 标记为已购买
-      purchasedItems.value.add(currentYYYPItem.value.id)
-
-      // 更新数据库状态
-      try {
-        await axios.post(
-          apiUrls.searchPendantItemUpdateStatus(),
-          {
-            commodityId: currentYYYPItem.value.id,
-            status: 'buyed'
-          }
-        )
-      } catch (updateError) {
-        console.error('更新数据库状态失败:', updateError)
-      }
-
-      ElMessage.success('购买成功！')
-      yyypBuyDialogVisible.value = false
-    } else {
-      throw new Error(response.data.message || '购买失败')
-    }
-  } catch (error) {
-    console.error('购买悠悠有品商品失败:', error)
-    const errorMsg = error.response?.data?.message || error.message || '购买失败，请稍后重试'
-    ElMessage.error(errorMsg)
-  } finally {
-    buyingYYYP.value = false
-  }
-}
-
-// 取消订单
-const cancelYYYPOrder = async () => {
-  // 检查订单号是否存在
-  if (!orderNo || !waitPaymentDataNo) {
-    ElMessage.warning('订单信息不完整，无法取消')
-    yyypBuyDialogVisible.value = false
-    return
-  }
-
-  // 检查平台类型
-  const platformType = crawlForm.value.platformType
-  if (platformType !== 'youpin') {
-    ElMessage.warning('只有悠悠有品平台支持取消订单')
-    return
-  }
-
-  try {
-    // 确认取消订单
     await ElMessageBox.confirm(
-      `确认取消订单 ${orderNo}？`,
-      '取消订单',
+      `确认购买 ${commodity.commodityName}？\n价格: ¥${price}\n付款账号: ${steamId}\n\n确认后将直接用有品余额付款。`,
+      '确认购买',
       {
         confirmButtonText: '确认',
-        cancelButtonText: '返回',
-        type: 'warning'
+        cancelButtonText: '取消',
+        type: 'warning',
+        customStyle: { whiteSpace: 'pre-line' }
       }
     )
+  } catch {
+    buyingYYYP.value = false
+    return
+  }
 
-    // 调用取消订单API
-    const url = `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/cancelOrder`
-    const response = await axios.post(url, {
-      steamId: crawlForm.value.steamId || '',
-      orderNo: orderNo
+  try {
+    const response = await axios.post(apiUrls.yyypConfirmPayment(), {
+      steamId,
+      commodityId: item.id.toString(),
+      price
     })
-
-    if (response.data.success) {
-      ElMessage.success('订单已取消')
-      yyypBuyDialogVisible.value = false
-
-      // 清空订单信息
-      orderNo = null
-      waitPaymentDataNo = null
-    } else {
-      throw new Error(response.data.message || '取消订单失败')
+    if (!response.data.success) {
+      throw new Error(response.data.message || '购买失败')
     }
+
+    // 购买成功 - 标记为已购买
+    purchasedItems.value.add(item.id)
+
+    // 更新数据库状态
+    try {
+      await axios.post(
+        apiUrls.searchPendantItemUpdateStatus(),
+        {
+          commodityId: item.id,
+          status: 'buyed'
+        }
+      )
+    } catch (updateError) {
+      console.error('更新数据库状态失败:', updateError)
+    }
+
+    ElMessage.success('购买成功！')
+    yyypBuyDialogVisible.value = false
   } catch (error) {
-    // 如果用户点击了"返回"，不显示错误
-    if (error === 'cancel') {
+    console.error('购买悠悠有品商品失败:', error)
+    const data = error.response?.data
+    if (error.response ? (data?.paymentUnknown || error.response.status === 502) : error.request) {
+      // 可能已经扣款：关闭弹窗，让用户先核对
+      yyypBuyDialogVisible.value = false
+      ElMessageBox.alert(
+        data?.paymentUnknown ? data.message : `「${commodity.commodityName}」支付结果待确认，请到悠悠有品APP核对，确认前不要重复购买`,
+        '支付结果待确认',
+        { confirmButtonText: '知道了', type: 'warning' }
+      ).catch(() => {})
       return
     }
-
-    console.error('取消订单失败:', error)
-    const errorMsg = error.response?.data?.message || error.message || '取消订单失败，请稍后重试'
-    ElMessage.error(errorMsg)
+    ElMessage.error(data?.message || error.message || '购买失败，请稍后重试')
+  } finally {
+    buyingYYYP.value = false
   }
 }
 
@@ -2667,12 +2601,13 @@ const getRarityColor = (rarity) => {
     // 进入页面后立即启动轮询（进度 + 列表），每 POLL_INTERVAL 轮询一次
     startPolling()
     // 添加页面滚动监听
-    window.addEventListener('scroll', handlePageScroll)
+    window.addEventListener('scroll', handlePageScroll, true)
   })
 
   onUnmounted(() => {
     // 移除页面滚动监听
-    window.removeEventListener('scroll', handlePageScroll)
+    window.removeEventListener('scroll', handlePageScroll, true)
+    clearTimeout(scrollTimer)
     stopPolling()
   })
 
@@ -2803,12 +2738,8 @@ const getRarityColor = (rarity) => {
     yyypBuyDetail,
     yyypBuyDetailLoading,
     buyingYYYP,
-    yyypBuyForm,
-    filteredYYYPPayList,
-    isYYYPBalanceSufficient,
     openYYYPBuyDialog,
     confirmYYYPBuy,
-    cancelYYYPOrder,
     // 历史结果管理
     clearCrawlHistory,
     // 工具区域折叠

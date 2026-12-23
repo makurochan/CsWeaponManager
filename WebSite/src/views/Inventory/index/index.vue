@@ -860,7 +860,10 @@
       :title="sellRentDialogTitle"
       width="800px"
       :close-on-click-modal="false"
+      :show-close="!submitting"
+      :close-on-press-escape="!submitting"
       class="sell-rent-dialog"
+      @closed="handleSellRentDialogClosed"
     >
       <div class="sell-rent-content">
         <div class="selected-items-list-with-inputs">
@@ -1170,7 +1173,7 @@
       </div>
       
       <template #footer>
-        <el-button @click="sellRentDialogVisible = false">取消</el-button>
+        <el-button :disabled="submitting" @click="sellRentDialogVisible = false">{{ submitting ? '上架中' : '取消' }}</el-button>
         <el-button type="success" @click="confirmSellRent(selectedRentPlatform)" :loading="submitting">上架</el-button>
       </template>
     </el-dialog>

@@ -241,6 +241,7 @@ export const API_CONFIG = {
 
     // 借入数据查询（V2 API）
     RENTAL_DATA: (min, max) => `/backENDV2/src/use_webside/rental/units/data/getRentalData/${min}/${max}`,
+    RENTAL_DATA_FILTERED: '/backENDV2/src/use_webside/rental/units/data/getRentalDataFiltered',
     RENTAL_DATA_BY_STATUS: (status, min, max) => `/backENDV2/src/use_webside/rental/units/data/getRentalDataByStatus/${encodeURIComponent(status)}/${min}/${max}`,
     RENTAL_DATA_BY_STATUS_SUB: (statusSub, min, max) => `/backENDV2/src/use_webside/rental/units/data/getRentalDataByStatusSub/${encodeURIComponent(statusSub)}/${min}/${max}`,
     RENTAL_SEARCH_BY_NAME: (itemName) => `/backENDV2/src/use_webside/rental/units/data/selectRentalWeaponName/${encodeURIComponent(itemName)}`,
@@ -248,6 +249,7 @@ export const API_CONFIG = {
 
     // 借入统计（V2 API）
     RENTAL_STATS: '/backENDV2/src/use_webside/rental/units/stats/getRentalStats',
+    RENTAL_STATS_FILTERED: '/backENDV2/src/use_webside/rental/units/stats/getRentalStatsFiltered',
     RENTAL_STATS_BY_TIME: (startDate, endDate) => `/backENDV2/src/use_webside/rental/units/stats/getRentalStatsByTimeRange/${startDate}/${endDate}`,
 
     // 借入筛选选项（V2 API）
@@ -438,6 +440,7 @@ export const API_CONFIG = {
     YYYP_ITEM_SEARCH_ON_SALE_DETAIL: '/spiderApiV2/src/web_site/youping/units/item_search/on_sale/getWeaponDetail',  // 在售商品详情
     YYYP_ITEM_SEARCH_BUY_COMMODITY: '/spiderApiV2/src/web_site/youping/units/item_search/on_sale/buyCommodity',  // 购买在售商品
     YYYP_ITEM_SEARCH_CREATE_ORDER: '/spiderApiV2/src/web_site/youping/units/item_search/on_sale/createOrder',  // 创建订单并查询支付渠道（不支付）
+    YYYP_ITEM_SEARCH_SUBMIT_PAYMENT: '/spiderApiV2/src/web_site/youping/units/item_search/on_sale/submitPayment',  // 对已创建的订单支付（不重新下单）
     YYYP_ITEM_SEARCH_CONFIRM_PAYMENT: '/spiderApiV2/src/web_site/youping/units/item_search/on_sale/confirmPayment',  // 确认支付
     YYYP_ITEM_SEARCH_CANCEL_ORDER: '/spiderApiV2/src/web_site/youping/units/item_search/on_sale/cancelOrder',  // 取消订单
 
@@ -1112,7 +1115,9 @@ export const apiUrls = {
   
   // 借入数据（V2 API）
   rentalData: (min, max) => getApiUrl(API_CONFIG.ENDPOINTS.RENTAL_DATA(min, max)),
+  rentalDataFiltered: () => getApiUrl(API_CONFIG.ENDPOINTS.RENTAL_DATA_FILTERED),
   rentalStats: () => getApiUrl(API_CONFIG.ENDPOINTS.RENTAL_STATS),
+  rentalStatsFiltered: () => getApiUrl(API_CONFIG.ENDPOINTS.RENTAL_STATS_FILTERED),
   rentalDataByStatus: (status, min, max) => getApiUrl(API_CONFIG.ENDPOINTS.RENTAL_DATA_BY_STATUS(status, min, max)),
   rentalDataByStatusSub: (statusSub, min, max) => getApiUrl(API_CONFIG.ENDPOINTS.RENTAL_DATA_BY_STATUS_SUB(statusSub, min, max)),
   rentalSearchByName: (itemName) => getApiUrl(API_CONFIG.ENDPOINTS.RENTAL_SEARCH_BY_NAME(itemName)),
@@ -1256,6 +1261,7 @@ export const apiUrls = {
 
   // 悠悠有品在售商品购买API
   yyypCreateOrder: () => getSpiderApiUrl(API_CONFIG.ENDPOINTS.YYYP_ITEM_SEARCH_CREATE_ORDER),
+  yyypSubmitPayment: () => getSpiderApiUrl(API_CONFIG.ENDPOINTS.YYYP_ITEM_SEARCH_SUBMIT_PAYMENT),
   yyypConfirmPayment: () => getSpiderApiUrl(API_CONFIG.ENDPOINTS.YYYP_ITEM_SEARCH_CONFIRM_PAYMENT),
   yyypCancelOrder: () => getSpiderApiUrl(API_CONFIG.ENDPOINTS.YYYP_ITEM_SEARCH_CANCEL_ORDER),
   yyypItemSearchPublishWantedGetTemplateInfo: () => getSpiderApiUrl(API_CONFIG.ENDPOINTS.YYYP_ITEM_SEARCH_PUBLISH_WANTED_GET_TEMPLATE_INFO),

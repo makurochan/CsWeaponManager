@@ -116,7 +116,7 @@ class PnlData:
             # 未匹配数:已完成且没有任何配对的 sell 记录(按出售时间 order_time 落在区间内)
             um_clauses = [
                 "s.status = ?",
-                "NOT EXISTS (SELECT 1 FROM pnl_pairing p WHERE p.sell_id = s.ID AND (p.sell_id_sub = s.ID_sub OR (p.sell_id_sub IS NULL AND s.ID_sub IS NULL)) AND (p.sell_from IS NULL OR p.sell_from = s.[from]))",
+                "NOT EXISTS (SELECT 1 FROM pnl_pairing p WHERE p.sell_id = s.ID AND COALESCE(p.sell_id_sub, '') = COALESCE(s.ID_sub, '') AND (p.sell_from IS NULL OR p.sell_from = s.[from]))",
             ]
             um_params = [COMPLETED_STATUS]
             if data_user:
@@ -178,12 +178,12 @@ class PnlData:
             FROM pnl_pairing p
             LEFT JOIN sell s
               ON s.ID = p.sell_id
-             AND (s.ID_sub = p.sell_id_sub OR (s.ID_sub IS NULL AND p.sell_id_sub IS NULL))
+             AND COALESCE(p.sell_id_sub, '') = COALESCE(s.ID_sub, '')
              AND (p.sell_from IS NULL OR s.[from] = p.sell_from)
             LEFT JOIN buy b
               ON b.ID = p.buy_id
              AND b.[from] = p.buy_from
-             AND (b.ID_sub = p.buy_id_sub OR (b.ID_sub IS NULL AND p.buy_id_sub IS NULL))
+             AND COALESCE(p.buy_id_sub, '') = COALESCE(b.ID_sub, '')
             WHERE DATE(p.sell_order_time) = ?
             """
             params = [date]
@@ -237,7 +237,7 @@ class PnlData:
 
             clauses = ["s.status = ?"]
             params: list = [COMPLETED_STATUS]
-            clauses.append("NOT EXISTS (SELECT 1 FROM pnl_pairing p WHERE p.sell_id = s.ID AND (p.sell_id_sub = s.ID_sub OR (p.sell_id_sub IS NULL AND s.ID_sub IS NULL)) AND (p.sell_from IS NULL OR p.sell_from = s.[from]))")
+            clauses.append("NOT EXISTS (SELECT 1 FROM pnl_pairing p WHERE p.sell_id = s.ID AND COALESCE(p.sell_id_sub, '') = COALESCE(s.ID_sub, '') AND (p.sell_from IS NULL OR p.sell_from = s.[from]))")
             if data_user:
                 clauses.append("s.data_user = ?")
                 params.append(data_user)
@@ -311,9 +311,9 @@ class PnlData:
                 SELECT data_user, steam_hash_name, item_name
                 FROM sell
                 WHERE ID = ?
-                  AND (ID_sub IS ? OR (ID_sub IS NULL AND ? IS NULL))
+                  AND COALESCE(ID_sub, '') = COALESCE(?, '')
                 """
-            sell_params = [sell_id, sell_id_sub, sell_id_sub]
+            sell_params = [sell_id, sell_id_sub]
             if sell_from:
                 # 传了平台时按平台精确匹配(可选,兼容旧前端)
                 sell_sql += " AND [from] = ?"
@@ -345,7 +345,7 @@ class PnlData:
                    COALESCE((
                        SELECT SUM(p.quantity) FROM pnl_pairing p
                        WHERE p.buy_id = b.ID AND p.buy_from = b.[from]
-                         AND (p.buy_id_sub = b.ID_sub OR (p.buy_id_sub IS NULL AND b.ID_sub IS NULL))
+                         AND COALESCE(p.buy_id_sub, '') = COALESCE(b.ID_sub, '')
                    ), 0) AS used
             FROM buy b
             {where}

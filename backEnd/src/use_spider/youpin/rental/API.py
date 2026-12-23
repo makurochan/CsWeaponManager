@@ -17,6 +17,7 @@ rental_spider_blueprint.route('/rental/getCount/<steamId>',                metho
 rental_spider_blueprint.route('/rental/getCount/<steamId>/<data_from>',    methods=['GET'])(RentalHandler.get_count)
 rental_spider_blueprint.route('/rental/getNowRentalList',                  methods=['GET'])(RentalHandler.get_now_rental_list)
 rental_spider_blueprint.route('/rental/getNowRentalList/<data_from>',      methods=['GET'])(RentalHandler.get_now_rental_list)
+rental_spider_blueprint.route('/rental/getNowRentalList/<data_from>/<data_user>', methods=['GET'])(RentalHandler.get_now_rental_list)
 rental_spider_blueprint.route('/rental/getTimeOutRental',                  methods=['GET'])(RentalHandler.get_time_out_rental)
 
 # 写入/更新类路由

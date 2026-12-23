@@ -24,6 +24,9 @@ WEAPON_IMGS_DIR = BASE_DIR / 'weapon_imgs'
 
 def _safe_image_path(image_name):
     """把请求的图片名解析到 weapon_imgs 目录内；跳出目录（../、绝对路径）或不是 .png 时返回 None"""
+    # 反斜杠、盘符、开头的斜杠要在 resolve() 之前拒绝：\\主机\共享 这类路径一解析就会去连那台主机
+    if '\\' in image_name or ':' in image_name or image_name.startswith('/'):
+        return None
     base = WEAPON_IMGS_DIR.resolve()
     try:
         path = (base / image_name).resolve()
@@ -52,11 +55,13 @@ class ImageHandler:
                     'message': f'图片 {image_name} 不存在'
                 }), 404
 
+            # 饰品图片基本不会变，让浏览器缓存一天：列表页几十张图不必每次都经 9003→9001 重新校验
             return send_file(
                 image_path,
                 mimetype='image/png',
                 as_attachment=False,
-                download_name=image_name
+                download_name=image_name,
+                max_age=86400
             )
 
         except Exception as e:

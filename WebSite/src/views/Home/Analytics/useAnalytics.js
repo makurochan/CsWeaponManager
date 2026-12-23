@@ -1,5 +1,5 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
-import * as echarts from 'echarts'
+import * as echarts from '@/utils/echarts'
 import { buffNetPrice } from '@/utils/platformFee.js'
 
 // 首页「投资组合分析」：基于 useHome 已加载的全量库存/组件/购入/出售数据，在前端聚合

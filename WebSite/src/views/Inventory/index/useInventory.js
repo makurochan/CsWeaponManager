@@ -2,6 +2,7 @@ import { ref, computed, onMounted, onUnmounted, nextTick, watch, h } from 'vue'
 import { ElMessage, ElMessageBox, ElLoading } from 'element-plus'
 import { ArrowDown, ArrowLeft, ArrowRight, Loading, Close, Star, Box, Upload, InfoFilled } from '@element-plus/icons-vue'
 import axios from 'axios'
+import { parseBatchResult } from '@/utils/batchResult.js'
 import { API_CONFIG, apiUrls } from '@/config/api.js'
 import PlatformSelectDialog from '../PlatformSelectDialog/index.vue'
 import RentFormYYYP from '../RentFormYYYP/index.vue'
@@ -131,6 +132,26 @@ export function useInventory() {
     ]
   }
   
+  // 本次弹窗里已上架成功的 assetid：再次点「上架」时跳过，关闭弹窗时移出选中
+  const uploadedAssetIds = new Set()
+
+  // 打开出售/出租弹窗前重置表单，避免沿用上一次的组合视图和价格
+  const openSellRentDialog = () => {
+    isGroupedView.value = false
+    groupForms.value = {}
+    groupFormRefs.value = {}
+    expandedGroups.value = {}
+    uploadedAssetIds.clear()
+    initItemForms()
+    sellRentDialogVisible.value = true
+  }
+
+  const handleSellRentDialogClosed = () => {
+    if (uploadedAssetIds.size === 0) return
+    selectedItems.value = selectedItems.value.filter(item => !uploadedAssetIds.has(item.assetid))
+    uploadedAssetIds.clear()
+  }
+
   // 切换组合显示
   const toggleGroupedView = () => {
     isGroupedView.value = !isGroupedView.value
@@ -407,6 +428,9 @@ export function useInventory() {
     }
   }
 
+  // 列表请求序号：切换账号、筛选后，晚到的旧响应直接丢弃
+  let inventoryLoadSeq = 0
+
   const loadInventoryData = async (reset = true) => {
     if (!selectedSteamId.value) {
       ElMessage.warning('请选择Steam账号')
@@ -423,7 +447,9 @@ export function useInventory() {
       inventoryData.value = []
       currentOffset.value = 0
       hasMore.value = true
+      inventoryLoadSeq++
     }
+    const seq = inventoryLoadSeq
     
     loading.value = true
     try {
@@ -450,6 +476,7 @@ export function useInventory() {
       
       const url = apiUrls.inventoryData(selectedSteamId.value)
       const response = await axios.get(url, { params })
+      if (seq !== inventoryLoadSeq) return
       if (response.data.success) {
         const newData = response.data.data || []
         
@@ -480,10 +507,11 @@ export function useInventory() {
         await loadStats()
       }
     } catch (error) {
+      if (seq !== inventoryLoadSeq) return
       console.error('加载库存数据失败:', error)
       ElMessage.error('加载数据失败: ' + (error.response?.data?.error || error.message))
     } finally {
-      loading.value = false
+      if (seq === inventoryLoadSeq) loading.value = false
     }
   }
 
@@ -499,7 +527,9 @@ export function useInventory() {
       groupedData.value = []
       currentOffset.value = 0
       hasMore.value = true
+      inventoryLoadSeq++
     }
+    const seq = inventoryLoadSeq
 
     loading.value = true
     try {
@@ -517,6 +547,7 @@ export function useInventory() {
       }
 
       const response = await axios.get(apiUrls.inventoryGrouped(selectedSteamId.value), { params })
+      if (seq !== inventoryLoadSeq) return
 
       if (response.data.success) {
         const newData = (response.data.data || []).map(item => ({
@@ -569,10 +600,11 @@ export function useInventory() {
         await loadStats()
       }
     } catch (error) {
+      if (seq !== inventoryLoadSeq) return
       console.error('加载组合数据失败:', error)
       ElMessage.error('加载组合数据失败: ' + (error.response?.data?.error || error.message))
     } finally {
-      loading.value = false
+      if (seq === inventoryLoadSeq) loading.value = false
     }
   }
 
@@ -700,6 +732,10 @@ export function useInventory() {
   }
 
   const handleSteamIdChange = () => {
+    // 选中的物品属于原来的账号，不能带到新账号下操作
+    selectedItems.value = []
+    isSelectingComponent.value = false
+    itemsToDeposit.value = []
     loadInventoryData(true) // 重置加载
   }
 
@@ -1375,8 +1411,7 @@ export function useInventory() {
     if (platform === 'yyyp') {
       // 出售流程
       sellRentDialogTitle.value = '出售物品'
-      initItemForms()
-      sellRentDialogVisible.value = true
+      openSellRentDialog()
 
       // 异步查询悠悠底价
       fetchAllYYYPRealtimePrices()
@@ -1384,13 +1419,11 @@ export function useInventory() {
       // BUFF 出售：复用同一个弹窗，只填价格
       sellRentDialogTitle.value = 'BUFF 出售物品'
       sellRentDialogType.value = 'sell'
-      initItemForms()
-      sellRentDialogVisible.value = true
+      openSellRentDialog()
     } else if (platform === 'igxe') {
       sellRentDialogTitle.value = 'IGXE 出售物品'
       sellRentDialogType.value = 'sell'
-      initItemForms()
-      sellRentDialogVisible.value = true
+      openSellRentDialog()
     }
   }
 
@@ -1517,14 +1550,12 @@ export function useInventory() {
       // 直接复用出售那个弹窗，按 sellRentDialogType='rent' 渲染出租字段
       sellRentDialogTitle.value = 'BUFF 出租物品'
       sellRentDialogType.value = 'rent'
-      initItemForms()
-      sellRentDialogVisible.value = true
+      openSellRentDialog()
     } else if (platform === 'igxe') {
       // IGXE 出租同样只要日租金/押金/最长租期，复用同一个弹窗
       sellRentDialogTitle.value = 'IGXE 出租物品'
       sellRentDialogType.value = 'rent'
-      initItemForms()
-      sellRentDialogVisible.value = true
+      openSellRentDialog()
     }
   }
 
@@ -1635,6 +1666,13 @@ export function useInventory() {
           )
         }
 
+        // 上架成功的移出选中，失败的保留便于重试
+        const failedIds = new Set(failedItems.map(item => String(item.AssetId)))
+        const submittedIds = new Set(formData.items.map(item => String(item.assetid)))
+        selectedItems.value = selectedItems.value.filter(item =>
+          !submittedIds.has(String(item.assetid)) || failedIds.has(String(item.assetid))
+        )
+
         // 关闭表单
         rentFormVisible.value = false
 
@@ -1675,6 +1713,8 @@ export function useInventory() {
   
   // 确认出售/出租
   const confirmSellRent = async (platform) => {
+    if (submitting.value) return
+    const steamId = selectedSteamId.value
     try {
       let itemsData = []
       
@@ -1731,6 +1771,7 @@ export function useInventory() {
         
         // 收集每个物品的数据
         itemsData = selectedItems.value.map((item, index) => ({
+          formIndex: index,
           assetid: item.assetid,
           name: getCardTitle(item),
           // 悠悠按 commodityHashName 下发价格区间系数，用于上架前校验
@@ -1753,6 +1794,14 @@ export function useInventory() {
         return
       }
       
+      // 已上架成功的不再重复提交
+      itemsData = itemsData.filter(item => !uploadedAssetIds.has(item.assetid))
+      if (itemsData.length === 0) {
+        ElMessage.info('选中的物品都已上架成功')
+        return
+      }
+      const submittedForms = isGroupedView.value ? [] : itemsData.map(item => itemForms.value[item.formIndex])
+      
       submitting.value = true
       
       const action = sellRentDialogType.value === 'sell' ? '出售' : '出租'
@@ -1772,15 +1821,15 @@ export function useInventory() {
           if (isGroupedView.value) {
             // 组合模式暂不支持状态显示
           } else {
-            itemForms.value[i].uploadStatus = 'uploading'
-            itemForms.value[i].uploadMessage = '上架中...'
+            itemForms.value[item.formIndex].uploadStatus = 'uploading'
+            itemForms.value[item.formIndex].uploadMessage = '上架中...'
           }
           
           try {
             
             const sellUrl = `${API_CONFIG.SPIDER_BASE_URL}${API_CONFIG.ENDPOINTS.YOUPIN_SELL_INVENTORY_ITEM}`
             const buildSellPayload = (confirmed) => ({
-              steamId: selectedSteamId.value,
+              steamId,
               assetId: item.assetid,
               price: item.price,
               remark: item.remark,
@@ -1811,8 +1860,8 @@ export function useInventory() {
               if (!goOn) {
                 failCount++
                 if (!isGroupedView.value) {
-                  itemForms.value[i].uploadStatus = 'failed'
-                  itemForms.value[i].uploadMessage = '已取消上架'
+                  itemForms.value[item.formIndex].uploadStatus = 'failed'
+                  itemForms.value[item.formIndex].uploadMessage = '已取消上架'
                 }
                 continue
               }
@@ -1821,11 +1870,12 @@ export function useInventory() {
 
             if (response.data.success) {
               successCount++
+              uploadedAssetIds.add(item.assetid)
               
               // 更新状态为成功
               if (!isGroupedView.value) {
-                itemForms.value[i].uploadStatus = 'success'
-                itemForms.value[i].uploadMessage = '上架成功'
+                itemForms.value[item.formIndex].uploadStatus = 'success'
+                itemForms.value[item.formIndex].uploadMessage = '上架成功'
               }
             } else {
               failCount++
@@ -1834,8 +1884,8 @@ export function useInventory() {
               
               // 更新状态为失败
               if (!isGroupedView.value) {
-                itemForms.value[i].uploadStatus = 'failed'
-                itemForms.value[i].uploadMessage = errorMsg
+                itemForms.value[item.formIndex].uploadStatus = 'failed'
+                itemForms.value[item.formIndex].uploadMessage = errorMsg
               }
             }
             
@@ -1851,8 +1901,8 @@ export function useInventory() {
             
             // 更新状态为失败
             if (!isGroupedView.value) {
-              itemForms.value[i].uploadStatus = 'failed'
-              itemForms.value[i].uploadMessage = errorMsg
+              itemForms.value[item.formIndex].uploadStatus = 'failed'
+              itemForms.value[item.formIndex].uploadMessage = errorMsg
             }
           }
         }
@@ -1876,14 +1926,14 @@ export function useInventory() {
         const listingType = sellRentDialogType.value === 'rent' ? 'rent' : 'sell'
         const createUrl = platform === 'buff' ? apiUrls.buffCreateListing() : apiUrls.igxeCreateListing()
 
-        itemForms.value.forEach(f => {
+        submittedForms.forEach(f => {
           f.uploadStatus = 'uploading'
           f.uploadMessage = '上架中...'
         })
 
         try {
           const buildPayload = (confirmed) => ({
-            steamID: selectedSteamId.value,
+            steamID: steamId,
             listingType,
             confirmed,
             items: itemsData.map(it => ({
@@ -1911,7 +1961,7 @@ export function useInventory() {
                 customStyle: { whiteSpace: 'pre-line' }
               })
             } catch {
-              itemForms.value.forEach(f => {
+              submittedForms.forEach(f => {
                 f.uploadStatus = null
                 f.uploadMessage = ''
               })
@@ -1921,16 +1971,28 @@ export function useInventory() {
           }
 
           if (response.data.success) {
-            ElMessage.success(response.data.message || `已提交 ${itemsData.length} 件饰品上架`)
-            itemForms.value.forEach(f => {
-              f.uploadStatus = 'success'
-              f.uploadMessage = '上架成功'
+            const { fail, errors } = parseBatchResult(response.data)
+            // 有失败但平台没指明是哪几件时，不能把任何一件当成功
+            const unclear = fail > errors.size || [...errors.keys()].some(id => !itemsData.some(it => String(it.assetid) === id))
+            itemsData.forEach((it, i) => {
+              const error = errors.get(String(it.assetid)) || (fail && unclear ? '部分饰品上架失败，请核对后再提交' : '')
+              if (!error) uploadedAssetIds.add(it.assetid)
+              const form = submittedForms[i]
+              if (!form) return
+              form.uploadStatus = error ? 'failed' : 'success'
+              form.uploadMessage = error || '上架成功'
             })
+            const message = response.data.message || `已提交 ${itemsData.length} 件饰品上架`
+            if (fail) {
+              ElMessage.warning({ message, duration: 8000, showClose: true })
+            } else {
+              ElMessage.success(message)
+            }
             await loadInventoryData()
           } else {
             const errorMsg = response.data.message || '上架失败'
             ElMessage.error(errorMsg)
-            itemForms.value.forEach(f => {
+            submittedForms.forEach(f => {
               f.uploadStatus = 'failed'
               f.uploadMessage = errorMsg
             })
@@ -1939,7 +2001,7 @@ export function useInventory() {
           const errorMsg = error.response?.data?.message || error.message || '网络错误'
           console.error(`${platformName}上架失败:`, error)
           ElMessage.error(`上架失败: ${errorMsg}`)
-          itemForms.value.forEach(f => {
+          submittedForms.forEach(f => {
             f.uploadStatus = 'failed'
             f.uploadMessage = errorMsg
           })
@@ -2242,8 +2304,13 @@ export function useInventory() {
       return
     }
     
+    await moveToComponentWithItems(selectedItems.value)
+  }
+
+  // 进入选择组件模式，选定组件后存入 items
+  const moveToComponentWithItems = async (items) => {
     // 保存要存入的物品
-    itemsToDeposit.value = selectedItems.value
+    itemsToDeposit.value = items
     
     // 进入选择组件模式
     isSelectingComponent.value = true
@@ -2468,7 +2535,13 @@ export function useInventory() {
       )
 
       if (spiderResponse.data.success) {
-        ElMessage.success(spiderResponse.data.message || '库存获取成功')
+        const message = spiderResponse.data.message || '库存获取成功'
+        // complete 为 false 表示没有拉全，message 里有说明
+        if (spiderResponse.data.data?.complete === false) {
+          ElMessage.warning({ message, duration: 8000, showClose: true })
+        } else {
+          ElMessage.success(message)
+        }
         // 重新加载库存数据
         await loadInventoryData()
       } else {
@@ -2836,6 +2909,7 @@ export function useInventory() {
     handlePreviewWheel,
     // 出售/出租相关
     sellRentDialogVisible,
+    handleSellRentDialogClosed,
     sellRentDialogTitle,
     sellRentDialogType,
     itemForms,

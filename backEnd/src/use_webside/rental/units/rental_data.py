@@ -3,7 +3,7 @@ Rental 页面数据查询模块
 提供借入数据的分页查询、状态筛选、名称搜索、时间范围搜索
 查询 rental 表；统一 DatabaseManager + 参数化 SQL
 """
-from flask import jsonify
+from flask import jsonify, request
 from src.db_manager.database import DatabaseManager
 
 _RENTAL_SELECT = """
@@ -16,6 +16,64 @@ _RENTAL_SELECT = """
 
 
 class RentalData:
+
+    @staticmethod
+    def _build_filter_clauses(filters):
+        """构建借入过滤条件的SQL子句和参数（与 LentData._build_filter_clauses 相同的参数）"""
+        clauses = []
+        params = []
+
+        for key, column in (
+            ('status', 'status'),
+            ('status_sub', 'last_status'),
+            ('platform', '"from"'),
+            ('data_user', 'data_user'),
+            ('lessor_name', 'lessor_name'),
+        ):
+            value = filters.get(key)
+            if value and value != 'all':
+                clauses.append(f"{column} = ?")
+                params.append(value)
+
+        for key, column in (('weapon_types', 'weapon_type'), ('float_ranges', 'float_range')):
+            values = filters.get(key) or []
+            if isinstance(values, list) and values:
+                clauses.append(f"{column} IN ({','.join(['?'] * len(values))})")
+                params.extend(values)
+
+        search_keyword = filters.get('search')
+        if search_keyword:
+            clauses.append("(item_name LIKE ? OR weapon_name LIKE ?)")
+            params.extend([f"%{search_keyword}%"] * 2)
+
+        start_date = filters.get('start_date')
+        end_date = filters.get('end_date')
+        if start_date and end_date:
+            clauses.append("lean_start_time BETWEEN ? AND ?")
+            params.extend([f"{start_date} 00:00:00", f"{end_date} 23:59:59"])
+
+        where_clause = " WHERE " + " AND ".join(clauses) if clauses else ""
+        return where_clause, tuple(params)
+
+    @staticmethod
+    def get_rental_data_filtered():
+        """组合查询接口：支持所有过滤条件的分页数据获取"""
+        try:
+            data = request.get_json() or {}
+            min_offset = max(int(data.get('min', 0) or 0), 0)
+            max_limit = max(int(data.get('max', 20) or 20), 0)
+            where_clause, params = RentalData._build_filter_clauses(data.get('filters') or {})
+            sql = f"""
+            {_RENTAL_SELECT.strip()}
+            {where_clause}
+            ORDER BY lean_start_time DESC
+            LIMIT ? OFFSET ?
+            """
+            rows = DatabaseManager().execute_query(sql, params + (max_limit, min_offset))
+            return jsonify(rows or []), 200
+        except Exception as e:
+            print(f"获取借入筛选数据失败: {e}")
+            return jsonify({"success": False, "message": str(e)}), 500
 
     @staticmethod
     def get_rental_data(min, max):

@@ -9,6 +9,7 @@ export default function useSteamForm(props, { emit }) {
     const steamQRLoading = ref(false)
     const steamQRStatus = ref('')
     const steamQRCheckTimer = ref(null)
+    let unmounted = false
     const steamLoginLoading = ref(false)
     const collapseState = ref([])
 
@@ -88,6 +89,7 @@ export default function useSteamForm(props, { emit }) {
         ElMessage.info('正在生成Steam登录二维码...')
 
         const response = await axios.post(apiUrls.steamQRGenerate())
+        if (unmounted) return // 等待期间弹窗已关闭，不再启动轮询
 
         if (response.data.success) {
           steamQRCode.value = response.data.data.qr_code
@@ -111,6 +113,11 @@ export default function useSteamForm(props, { emit }) {
     const handleSteamLogin = async () => {
       if (!props.form.steamUsername || !props.form.steamPassword) {
         ElMessage.error('请输入Steam用户名和密码')
+        return
+      }
+      // 列表接口只返回打码后的密码（******后4位），重新登录需要手动输入真实密码
+      if (props.form.steamPassword.startsWith('******')) {
+        ElMessage.warning('已保存的密码不会回显，请重新输入Steam密码')
         return
       }
 
@@ -183,6 +190,7 @@ export default function useSteamForm(props, { emit }) {
     }
 
     onBeforeUnmount(() => {
+      unmounted = true
       if (steamQRCheckTimer.value) {
         clearInterval(steamQRCheckTimer.value)
       }

@@ -213,8 +213,11 @@ export function useRentFormYYYP(props, { emit }) {
           shortRentPrice: item.currentShortRentPrice || '',
           longRentPrice: item.currentLongRentPrice || '',
           depositPrice: item.currentDepositPrice || item.weapon_classID?.yyyp_Price || '',
-          tradeMode: 1,  // 每个饰品独立的交易方式（1=租赁, 2=可租可售）
-          zeroCooldown: canEnableZeroCD,  // 如果支持0CD，默认开启
+          tradeMode: item.currentTradeMode || 1,  // 每个饰品独立的交易方式（1=租赁, 2=可租可售），改价时沿用现状
+          // 库存上架：支持0CD就默认开启；转租改价：沿用商品当前的开关
+          zeroCooldown: isSubleaseMode.value
+            ? Number(getItemZeroCDConfig(item.assetid)?.zeroCDRentSwitch) === 1
+            : canEnableZeroCD,
           rentActivity: false  // 每个饰品独立的租送活动开关
         })
 

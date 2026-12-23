@@ -1,5 +1,13 @@
 <template>
   <div>
+    <!-- 加载失败提示 -->
+    <el-alert v-if="failedLoads.length" type="error" :closable="false" show-icon style="margin-bottom: 1rem;">
+      <template #title>
+        {{ failedLoads.join('、') }}加载失败，相关数值不完整，不代表实际资产
+        <el-button size="small" :loading="retrying" style="margin-left: 0.75rem;" @click="retryLoad">重试</el-button>
+      </template>
+    </el-alert>
+
     <!-- 统计数据卡片 -->
     <div class="stats-container">
       <div class="grid grid-4">
@@ -52,7 +60,6 @@
               <el-select
                 v-model="selectedInventorySteamId"
                 placeholder="选择steam账号"
-                @change="handleInventorySteamIdChange"
                 style="width: 200px;"
                 size="small"
               >
@@ -89,7 +96,6 @@
               <el-select
                 v-model="selectedComponentSteamId"
                 placeholder="选择steam账号"
-                @change="handleComponentSteamIdChange"
                 style="width: 200px;"
                 size="small"
               >
@@ -126,7 +132,6 @@
               <el-select 
                 v-model="selectedBuySteamId" 
                 placeholder="选择steam账号"
-                @change="handleBuySteamIdChange"
                 style="width: 200px;"
                 size="small"
               >
@@ -163,7 +168,6 @@
               <el-select 
                 v-model="selectedSellSteamId" 
                 placeholder="选择steam账号"
-                @change="handleSellSteamIdChange"
                 style="width: 200px;"
                 size="small"
               >

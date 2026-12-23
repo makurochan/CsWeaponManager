@@ -143,14 +143,22 @@ class SellInsert:
         try:
             data = request.get_json()
             item_id = data['item_id']
-            status = data['state']
+            status = str(data.get('state') or '').strip()
             status_sub = data.get('state_sub')
 
-            sell_record = SellModel.find_by_id(ID=item_id, **{'from': 'buff'})
-            if sell_record:
-                sell_record.status = status
-                sell_record.status_sub = status_sub
-                sell_record.save()
+            # 平台详情取不到状态时会传空值，不能用它覆盖已有状态
+            if not status:
+                return jsonify({'success': False, 'error': '缺少 state'}), 400
+
+            # sell 主键是 (ID, ID_sub)，BUFF 不写 ID_sub，不能用 find_by_id
+            sell_records = SellModel.find_all("ID = ? AND \"from\" = 'buff'", (item_id,))
+            if sell_records:
+                for sell_record in sell_records:
+                    sell_record.status = status
+                    if status_sub:
+                        sell_record.status_sub = status_sub
+                    if not sell_record.save():
+                        return jsonify({'success': False, 'error': '更新失败'}), 500
                 return jsonify({'success': True, 'message': '更新成功'}), 200
             else:
                 return jsonify({'success': False, 'error': '未找到对应的BUFF销售订单'}), 404

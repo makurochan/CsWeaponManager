@@ -1,6 +1,6 @@
 import { ref, computed, watch, nextTick, inject, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import * as echarts from 'echarts'
+import * as echarts from '@/utils/echarts'
 import axios from 'axios'
 import { API_CONFIG, apiUrls } from '@/config/api.js'
 
@@ -403,12 +403,14 @@ export function useYYYPCommodityList(props, emit) {
     return balance >= depositAmount
   })
 
+  let presaleOpenToken = 0
   const openPresaleBuyDialog = async (item) => {
     if (!item?.id) {
       ElMessage.warning('商品信息不完整')
       return
     }
 
+    const token = ++presaleOpenToken
     currentPresaleItem.value = item
     presaleBuyDialogVisible.value = true
     presaleDetailLoading.value = true
@@ -421,17 +423,20 @@ export function useYYYPCommodityList(props, emit) {
         commodityId: item.id.toString()
       })
 
+      // 已换成别的商品，丢弃旧详情，避免用旧商品的定金买新商品
+      if (token !== presaleOpenToken) return
       if (response.data.success) {
         presaleDetail.value = response.data.data
       } else {
         throw new Error(response.data.message || '获取预售详情失败')
       }
     } catch (error) {
+      if (token !== presaleOpenToken) return
       console.error('获取预售详情失败:', error)
       ElMessage.error(error.message || '获取预售详情失败')
       presaleBuyDialogVisible.value = false
     } finally {
-      presaleDetailLoading.value = false
+      if (token === presaleOpenToken) presaleDetailLoading.value = false
     }
   }
 
@@ -542,13 +547,38 @@ export function useYYYPCommodityList(props, emit) {
     }
   }
 
+  // 打开弹窗的序号：弹窗已关闭或换了商品后，旧请求的结果一律作废
+  let onSaleOpenToken = 0
+  let onSaleOrderSteamId = ''  // 下单、支付、撤单必须是同一个账号
+
+  // 撤销指定订单；失败必须告诉用户订单号，否则订单会一直占着待支付
+  const cancelYyypOrder = async (steamId, orderNo) => {
+    try {
+      const res = await axios.post(
+        `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/cancelOrder`,
+        { steamId, orderNo }
+      )
+      if (!res.data.success) throw new Error(res.data.message)
+    } catch {
+      ElMessage.warning({
+        message: `订单 ${orderNo} 取消失败，请前往悠悠有品APP手动取消`,
+        duration: 0,
+        showClose: true
+      })
+    }
+  }
+
   const openOnSaleBuyDialog = async (item) => {
+    if (buyingOnSale.value) return
     if (!item?.id) {
       ElMessage.warning('商品信息不完整')
       return
     }
 
     currentOnSaleItem.value = item
+    const token = ++onSaleOpenToken
+    const steamId = props.selectedSteamId || ''
+    onSaleOrderSteamId = steamId
     onSaleDetail.value = null
     onSaleOrderNo.value = null
     onSaleWaitPaymentDataNo.value = null
@@ -563,21 +593,23 @@ export function useYYYPCommodityList(props, emit) {
 
     try {
       const detailRes = await axios.post(detailUrl, {
-        steamId: props.selectedSteamId || '',
+        steamId,
         commodityId: item.id.toString()
       })
+      if (token !== onSaleOpenToken) return
       if (!detailRes.data.success) {
         throw new Error(detailRes.data.message || '获取商品详情失败')
       }
       onSaleDetail.value = detailRes.data.data
     } catch (error) {
+      if (token !== onSaleOpenToken) return
       ElMessage.error(error.message || '获取商品详情失败')
       onSaleBuyDialogVisible.value = false
       onSaleDetailLoading.value = false
       onSaleOrderLoading.value = false
       return
     } finally {
-      onSaleDetailLoading.value = false
+      if (token === onSaleOpenToken) onSaleDetailLoading.value = false
     }
 
     const commodity = onSaleDetail.value?.commodity
@@ -593,7 +625,7 @@ export function useYYYPCommodityList(props, emit) {
 
     try {
       const orderRes = await axios.post(createOrderUrl, {
-        steamId: props.selectedSteamId || '',
+        steamId,
         commodityId: item.id.toString(),
         price: price.toString()
       })
@@ -601,40 +633,39 @@ export function useYYYPCommodityList(props, emit) {
         throw new Error(orderRes.data.message || '创建订单失败')
       }
       const orderData = orderRes.data.data
+      if (token !== onSaleOpenToken) {
+        // 下单途中弹窗已关闭或已换商品，立即撤掉这个订单
+        await cancelYyypOrder(steamId, orderData.orderNo)
+        return
+      }
       onSaleOrderNo.value = orderData.orderNo
       onSaleWaitPaymentDataNo.value = orderData.waitPaymentDataNo
       onSalePayList.value = orderData.payList || []
     } catch (error) {
+      if (token !== onSaleOpenToken) return
       onSaleOrderError.value = error.response?.data?.message || error.message || '创建订单失败'
     } finally {
-      onSaleOrderLoading.value = false
+      if (token === onSaleOpenToken) onSaleOrderLoading.value = false
     }
   }
 
-  let _cancellingOrder = false
   const cancelOnSaleOrder = async () => {
-    if (_cancellingOrder) return
-    _cancellingOrder = true
-
+    // 付款途中不能撤单，结果以支付接口为准
+    if (buyingOnSale.value) return
+    onSaleOpenToken++
     onSaleBuyDialogVisible.value = false
 
-    if (onSaleOrderNo.value) {
-      const orderNoToCancel = onSaleOrderNo.value
-      onSaleOrderNo.value = null
-      try {
-        await axios.post(
-          `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/cancelOrder`,
-          { steamId: props.selectedSteamId || '', orderNo: orderNoToCancel }
-        )
-      } catch {
-        // 撤单失败静默处理
-      }
-    }
-
-    _cancellingOrder = false
+    const orderNo = onSaleOrderNo.value
+    if (!orderNo) return
+    onSaleOrderNo.value = null
+    await cancelYyypOrder(onSaleOrderSteamId, orderNo)
   }
 
+  // 离开页面时撤掉未支付的订单
+  onBeforeUnmount(cancelOnSaleOrder)
+
   const confirmOnSalePayment = async () => {
+    if (buyingOnSale.value) return
     if (!onSaleOrderNo.value || !onSaleWaitPaymentDataNo.value) {
       ElMessage.error('订单信息不完整，请重新打开购买窗口')
       return
@@ -645,7 +676,7 @@ export function useYYYPCommodityList(props, emit) {
     try {
       const url = `${API_CONFIG.SPIDER_BASE_URL}/spiderApiV2/src/web_site/youping/units/item_search/on_sale/submitPayment`
       const response = await axios.post(url, {
-        steamId: props.selectedSteamId || '',
+        steamId: onSaleOrderSteamId,
         orderNo: onSaleOrderNo.value,
         waitPaymentDataNo: onSaleWaitPaymentDataNo.value,
         price: onSalePrice.value.toString()
@@ -661,7 +692,20 @@ export function useYYYPCommodityList(props, emit) {
         throw new Error(response.data.message || '支付失败')
       }
     } catch (error) {
-      const errorMsg = error.response?.data?.message || error.message || '支付失败，请稍后重试'
+      const data = error.response?.data
+      if (error.response ? (data?.paymentUnknown || error.response.status === 502) : error.request) {
+        // 可能已经扣款：清掉订单号，避免关闭弹窗时把已付款的订单撤掉
+        const orderNo = onSaleOrderNo.value
+        onSaleOrderNo.value = null
+        onSaleBuyDialogVisible.value = false
+        ElMessageBox.alert(
+          data?.paymentUnknown ? data.message : `支付结果待确认，请到悠悠有品APP核对订单 ${orderNo}，确认前不要重复购买`,
+          '支付结果待确认',
+          { confirmButtonText: '知道了', type: 'warning' }
+        )
+        return
+      }
+      const errorMsg = data?.message || error.message || '支付失败，请稍后重试'
       ElMessage.error(errorMsg)
     } finally {
       buyingOnSale.value = false
@@ -761,7 +805,7 @@ export function useYYYPCommodityList(props, emit) {
       ElMessage.warning('请先选择武器')
       return
     }
-    const templateId = props.yyypCurrentWeapon.yyyp_id
+    const templateId = props.yyypEffectiveTemplateId || props.yyypCurrentWeapon.yyyp_id
     if (templateId == null || templateId === '') {
       ElMessage.warning('当前武器无悠悠有品模板ID')
       return
@@ -807,7 +851,7 @@ export function useYYYPCommodityList(props, emit) {
     }
     wantedTemplateInfo.value = null
     wantedBalance.value = null
-    const templateId = props.yyypCurrentWeapon.yyyp_id
+    const templateId = props.yyypEffectiveTemplateId || props.yyypCurrentWeapon.yyyp_id
     const steamId = props.selectedSteamId || ''
     wantedDialogVisible.value = true
     if (!steamId) return
@@ -897,7 +941,7 @@ export function useYYYPCommodityList(props, emit) {
           referencePrice: ti.reference_price || '0',
           minSellPrice: ti.min_sell_price || '0',
           maxPurchasePrice: ti.max_purchase_price || '9999999.99',
-          purchasePrice: String(unitPrice).trim(),
+          purchasePrice,
           purchaseNum,
           needPaymentAmount: preCheckResult.needPaymentAmount,
           incrementServiceCode,

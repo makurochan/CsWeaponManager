@@ -25,6 +25,7 @@ class PnlPairingModel(BaseModel):
             'id': {
                 'type': 'INTEGER',
                 'primary_key': True,
+                'autoincrement': True,
                 'not_null': True,
             },
             'buy_id': {

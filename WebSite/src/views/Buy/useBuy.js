@@ -2,7 +2,7 @@
  * Buy页面的业务逻辑
  * 包含数据加载、搜索、过滤、统计等功能
  */
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { apiUrls } from '@/config/api'
 
@@ -106,6 +106,9 @@ export function useBuy() {
       if (statusSubFilter.value) {
         filtered = filtered.filter(item => (item.status_sub || '') === statusSubFilter.value)
       }
+
+      // 总数跟随筛选后的结果，否则会翻到空白页
+      totalItems.value = filtered.length
 
       const start = (currentPage.value - 1) * pageSize.value
       const end = start + pageSize.value
@@ -367,14 +370,36 @@ export function useBuy() {
     }
   }
 
+  // 同类请求只保留最后一次，旧请求取消，避免快速翻页或切换筛选时旧数据覆盖新数据
+  const dataController = ref(null)
+  const statsController = ref(null)
+  const createAbortSignal = (controllerRef) => {
+    controllerRef.value?.abort()
+    controllerRef.value = new AbortController()
+    return controllerRef.value.signal
+  }
+
+  onBeforeUnmount(() => {
+    dataController.value?.abort()
+    statsController.value?.abort()
+  })
+
+  // 筛选条件变化后重新查询：关键词搜索的结果是按当时的筛选条件查的，不能沿用（统计由加载函数一并刷新）
+  const reloadByFilter = () => {
+    isSearchMode.value = false
+    return loadBuyData()
+  }
+
   const loadTotalStats = async () => {
     if (isSearchMode.value) {
+      statsController.value?.abort()
       const stats = computeStatsFromData(allSearchResults.value)
       totalStats.value = stats
       totalItems.value = stats.totalCount
       return
     }
 
+    const signal = createAbortSignal(statsController)
     try {
       const payload = {
         source: sourceFilter.value || null,
@@ -393,6 +418,7 @@ export function useBuy() {
 
       const response = await fetch(apiUrls.buyStatsFiltered(), {
         method: 'POST',
+        signal,
         headers: {
           'Content-Type': 'application/json'
         },
@@ -419,6 +445,7 @@ export function useBuy() {
         throw new Error(statsData?.message || '统计接口返回失败')
       }
     } catch (error) {
+      if (signal.aborted) return
       console.error('获取总统计失败:', error)
       const fallbackStats = computeStatsFromData(buyData.value)
       totalStats.value = fallbackStats
@@ -455,6 +482,7 @@ export function useBuy() {
 
   const searchByName = async (itemName) => {
     loading.value = true
+    const signal = createAbortSignal(dataController)
     try {
 
       const filters = {
@@ -474,6 +502,7 @@ export function useBuy() {
 
       const response = await fetch(apiUrls.buyDataFiltered(), {
         method: 'POST',
+        signal,
         mode: 'cors',
         headers: {
           'Content-Type': 'application/json',
@@ -522,6 +551,7 @@ export function useBuy() {
       currentPage.value = 1
 
       await loadTotalStats()
+      if (signal.aborted) return
 
       if (searchResults.length === 0) {
         ElMessage.info(`未找到包含"${itemName}"的武器`)
@@ -530,6 +560,7 @@ export function useBuy() {
       }
 
     } catch (error) {
+      if (signal.aborted) return
       console.error('搜索失败:', error)
       ElMessage.error(`搜索失败: ${error.message}`)
       isSearchMode.value = false
@@ -537,7 +568,7 @@ export function useBuy() {
       buyData.value = []
       totalItems.value = 0
     } finally {
-      loading.value = false
+      if (!signal.aborted) loading.value = false
     }
   }
 
@@ -546,13 +577,14 @@ export function useBuy() {
       return
     }
 
-    loading.value = true
-    try {
-      if (searchText.value.trim()) {
-        await searchByName(searchText.value.trim())
-        return
-      }
+    if (searchText.value.trim()) {
+      await searchByName(searchText.value.trim())
+      return
+    }
 
+    loading.value = true
+    const signal = createAbortSignal(dataController)
+    try {
       isSearchMode.value = false
       allSearchResults.value = []
 
@@ -577,6 +609,7 @@ export function useBuy() {
 
       const response = await fetch(apiUrls.buyDataFiltered(), {
         method: 'POST',
+        signal,
         mode: 'cors',
         headers: {
           'Content-Type': 'application/json',
@@ -639,6 +672,7 @@ export function useBuy() {
 
 
       await loadTotalStats()
+      if (signal.aborted) return
 
       if (buyData.value.length === 0) {
         ElMessage.info('暂无购入数据')
@@ -647,6 +681,7 @@ export function useBuy() {
       }
 
     } catch (error) {
+      if (signal.aborted) return
       console.error('加载购入数据失败:', error)
 
       if (error.name === 'TypeError' && error.message.includes('fetch')) {
@@ -662,7 +697,7 @@ export function useBuy() {
       buyData.value = []
       totalItems.value = 0
     } finally {
-      loading.value = false
+      if (!signal.aborted) loading.value = false
     }
   }
 
@@ -673,11 +708,13 @@ export function useBuy() {
     }
 
     loading.value = true
+    const signal = createAbortSignal(dataController)
     try {
       const [startDate, endDate] = dateRange.value
 
       const response = await fetch(apiUrls.buySearchTimeRange(startDate, endDate), {
         method: 'GET',
+        signal,
         mode: 'cors',
         headers: {
           'Accept': 'application/json',
@@ -721,6 +758,7 @@ export function useBuy() {
       currentPage.value = 1
 
       await loadTimeRangeStats(startDate, endDate)
+      if (signal.aborted) return
 
       if (searchResults.length === 0) {
         ElMessage.info(`在 ${startDate} 至 ${endDate} 期间未找到购买记录`)
@@ -729,6 +767,7 @@ export function useBuy() {
       }
 
     } catch (error) {
+      if (signal.aborted) return
       console.error('时间搜索失败:', error)
       ElMessage.error(`时间搜索失败: ${error.message}`)
       isSearchMode.value = false
@@ -737,15 +776,17 @@ export function useBuy() {
       buyData.value = []
       totalItems.value = 0
     } finally {
-      loading.value = false
+      if (!signal.aborted) loading.value = false
     }
   }
 
   const loadTimeRangeStats = async (startDate, endDate) => {
+    const signal = createAbortSignal(statsController)
     try {
 
       const response = await fetch(apiUrls.buyStatsTimeRange(startDate, endDate), {
         method: 'GET',
+        signal,
         mode: 'cors',
         headers: {
           'Accept': 'application/json',
@@ -771,6 +812,7 @@ export function useBuy() {
         console.error('时间范围统计API返回数据格式错误:', statsData)
       }
     } catch (error) {
+      if (signal.aborted) return
       console.error('获取时间范围统计失败:', error)
       totalStats.value = {
         totalCount: 0,
@@ -843,6 +885,7 @@ export function useBuy() {
     }
 
     loading.value = true
+    const signal = createAbortSignal(dataController)
     try {
       const requestData = {
         weapon_types: weaponTypeFilter.value,
@@ -853,6 +896,7 @@ export function useBuy() {
 
       const response = await fetch(apiUrls.buySearchByTypeWear(), {
         method: 'POST',
+        signal,
         headers: {
           'Content-Type': 'application/json'
         },
@@ -891,14 +935,16 @@ export function useBuy() {
         ElMessage.error(result.message || '搜索失败')
       }
     } catch (error) {
+      if (signal.aborted) return
       console.error('按类型和磨损搜索失败:', error)
       ElMessage.error('搜索失败')
     } finally {
-      loading.value = false
+      if (!signal.aborted) loading.value = false
     }
   }
 
   const loadStatsByTypeAndWear = async () => {
+    const signal = createAbortSignal(statsController)
     try {
       const requestData = {
         weapon_types: weaponTypeFilter.value,
@@ -907,6 +953,7 @@ export function useBuy() {
 
       const response = await fetch(apiUrls.buyStatsByTypeWear(), {
         method: 'POST',
+        signal,
         headers: {
           'Content-Type': 'application/json'
         },
@@ -926,6 +973,7 @@ export function useBuy() {
         }
       }
     } catch (error) {
+      if (signal.aborted) return
       console.error('获取筛选统计数据失败:', error)
     }
   }
@@ -996,23 +1044,22 @@ export function useBuy() {
     currentPage.value = 1
     statusSubFilter.value = ''
     loadStatusSubList()
-    loadBuyData()
+    reloadByFilter()
   }
 
   const handleStatusSubChange = () => {
     currentPage.value = 1
-    loadBuyData()
+    reloadByFilter()
   }
 
   const handleSourceChange = () => {
     currentPage.value = 1
-    loadBuyData()
-    loadTotalStats()
+    reloadByFilter()
   }
 
   const handleDataUserChange = () => {
     currentPage.value = 1
-    loadBuyData()
+    reloadByFilter()
   }
 
   const handleSortChange = ({ column, prop, order }) => {

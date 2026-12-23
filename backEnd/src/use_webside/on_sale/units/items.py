@@ -5,11 +5,50 @@ On Sale 页面商品操作模块
 """
 from flask import jsonify, request
 from src.db_manager.database import DatabaseManager
+from src.units.local_http import local_request
 import requests
 import json
+import time
 
 # Spider服务地址
 SPIDER_API_ADDRESS = "http://127.0.0.1:9002"
+
+# 翻页拉取在售列表：页数上限、每页间隔（秒）
+ON_SALE_MAX_PAGES = 25
+ON_SALE_PAGE_DELAY = 1
+
+
+def _fetch_all_pages(url, payload, page_size, parse_page):
+    """
+    逐页调用 Spider 列表接口，任何一页失败都抛 RuntimeError，不返回不完整的列表。
+    parse_page(body) 返回 (本页条目, 总页数或 None, 总件数或 None)；没有总页数时以「不满一页」判断结束。
+    返回 (全部条目, 总件数或 None, 是否因达到页数上限而截断)
+    """
+    rows = []
+    seen_ids = set()
+    total = None
+    for page in range(1, ON_SALE_MAX_PAGES + 1):
+        if page > 1:
+            time.sleep(ON_SALE_PAGE_DELAY)
+        response = local_request('POST', url, json={**payload, 'page': page, 'pageSize': page_size}, timeout=30)
+        if response.status_code != 200:
+            raise RuntimeError(f'第 {page} 页 Spider服务请求失败: HTTP {response.status_code}')
+        body = response.json()
+        if not body.get('success'):
+            raise RuntimeError(f"第 {page} 页获取失败: {body.get('message') or '未知错误'}")
+
+        page_rows, total_page, page_total = parse_page(body)
+        if total is None:
+            total = page_total
+        # 翻页期间有上下架时相邻两页会重叠，按 id 去重
+        new_rows = [row for row in page_rows if row.get('id') is None or row.get('id') not in seen_ids]
+        seen_ids.update(row.get('id') for row in page_rows)
+        rows.extend(new_rows)
+
+        is_last = page >= total_page if total_page else len(page_rows) < page_size
+        if is_last or not new_rows:
+            return rows, total, False
+    return rows, total, True
 
 
 class OnSaleItems:
@@ -38,7 +77,8 @@ class OnSaleItems:
     def _call_igxe_spider(endpoint, payload, action):
         """统一调用 IGXE Spider 的在售接口"""
         try:
-            resp = requests.post(
+            resp = local_request(
+                'POST',
                 f"{SPIDER_API_ADDRESS}/spiderApiV2/src/web_site/igxe/units/on_sale/{endpoint}",
                 json=payload,
                 timeout=30
@@ -104,27 +144,16 @@ class OnSaleItems:
         if not steam_id:
             return jsonify({'success': False, 'message': '未找到BUFF账号配置'}), 404
 
-        spider_response = requests.post(
+        rows, total, truncated = _fetch_all_pages(
             f"{SPIDER_API_ADDRESS}/spiderApiV2/src/web_site/buff/units/on_sale/sell/getOnSaleList",
-            json={'steamID': steam_id, 'page': 1, 'pageSize': 40, 'tradeType': trade_type},
-            timeout=30
+            {'steamID': steam_id, 'tradeType': trade_type},
+            40,
+            lambda body: (body.get('data') or [], body.get('totalPage'), body.get('total'))
         )
-        if spider_response.status_code != 200:
-            return jsonify({
-                'success': False,
-                'message': f'Spider服务请求失败: HTTP {spider_response.status_code}'
-            }), 500
-
-        spider_data = spider_response.json()
-        if not spider_data.get('success'):
-            return jsonify({
-                'success': False,
-                'message': spider_data.get('message', '获取BUFF在售列表失败')
-            }), 500
 
         db = DatabaseManager()
         items = []
-        for it in spider_data.get('data', []):
+        for it in rows:
             asset_id = it.get('steam_asset_id')
             buy_price = None
             if asset_id:
@@ -166,7 +195,8 @@ class OnSaleItems:
         return jsonify({
             'success': True,
             'data': items,
-            'total': spider_data.get('total', len(items))
+            'total': len(items) if total is None else total,
+            'truncated': truncated
         }), 200
 
     @staticmethod
@@ -231,35 +261,20 @@ class OnSaleItems:
                     'message': f'不支持的交易类型: {trade_type}'
                 }), 400
 
-            # 调用Spider服务获取列表
-            spider_url = f"{SPIDER_API_ADDRESS}{spider_endpoint}"
-            spider_response = requests.post(
-                spider_url,
-                json={
-                    'steamId': steam_id,
-                    'page': 1,
-                    'pageSize': 100
-                },
-                timeout=30
+            def parse_page(body):
+                result_data = body.get('data') or {}
+                quantity = (result_data.get('statisticalData') or {}).get('quantity')
+                # 过户列表是 Spider 在整页出售列表里过滤出来的，条数不能用来判断是否还有下一页，只取一页
+                total_page = 1 if trade_type == 'transfer' else None
+                return result_data.get('commodityInfoList') or [], total_page, quantity
+
+            # 调用Spider服务获取列表（过户同前端的出售列表，一次取 1000 条）
+            commodity_list, total, truncated = _fetch_all_pages(
+                f"{SPIDER_API_ADDRESS}{spider_endpoint}",
+                {'steamId': steam_id},
+                1000 if trade_type == 'transfer' else 100,
+                parse_page
             )
-
-            if spider_response.status_code != 200:
-                return jsonify({
-                    'success': False,
-                    'message': f'Spider服务请求失败: HTTP {spider_response.status_code}'
-                }), 500
-
-            spider_data = spider_response.json()
-
-            if not spider_data.get('success'):
-                return jsonify({
-                    'success': False,
-                    'message': spider_data.get('message', '获取列表失败')
-                }), 500
-
-            # 转换数据格式
-            result_data = spider_data.get('data', {})
-            commodity_list = result_data.get('commodityInfoList', [])
 
             items = []
             for commodity in commodity_list:
@@ -318,7 +333,8 @@ class OnSaleItems:
             return jsonify({
                 'success': True,
                 'data': items,
-                'total': result_data.get('statisticalData', {}).get('quantity', len(items))
+                'total': len(items) if total is None else total,
+                'truncated': truncated
             }), 200
 
         except requests.exceptions.Timeout:
@@ -343,7 +359,8 @@ class OnSaleItems:
     def _call_buff_spider(endpoint, payload, action):
         """统一调 BUFF Spider 的写操作，把 Spider 的失败原文透出去"""
         try:
-            resp = requests.post(
+            resp = local_request(
+                'POST',
                 f"{SPIDER_API_ADDRESS}/spiderApiV2/src/web_site/buff/units/on_sale/sell/{endpoint}",
                 json=payload,
                 timeout=30
@@ -493,7 +510,8 @@ class OnSaleItems:
 
             # 调用Spider服务下架商品
             spider_url = f"{SPIDER_API_ADDRESS}/spiderApiV2/src/web_site/youping/units/on_sale/sell/offShelf"
-            spider_response = requests.post(
+            spider_response = local_request(
+                'POST',
                 spider_url,
                 json={
                     'steamId': steam_id if steam_id else '',

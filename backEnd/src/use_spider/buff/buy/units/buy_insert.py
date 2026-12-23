@@ -141,13 +141,18 @@ class BuyInsert:
         try:
             data = request.get_json()
             item_id = data['item_id']
-            status = data['state']
+            status = data.get('state')
             status_sub = data.get('state_sub')
+
+            # 平台详情取不到状态时会传空值，不能用它覆盖已有状态
+            if not status:
+                return jsonify({'success': False, 'error': '缺少 state'}), 400
 
             buy_record = BuyModel.find_by_id(ID=item_id, **{'from': 'buff'})
             if buy_record:
                 buy_record.status = status
-                buy_record.status_sub = status_sub
+                if status_sub:
+                    buy_record.status_sub = status_sub
                 buy_record.save()
                 return jsonify({'success': True, 'message': '更新成功'}), 200
             else:

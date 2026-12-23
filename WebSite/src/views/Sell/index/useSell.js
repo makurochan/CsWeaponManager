@@ -1,4 +1,4 @@
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { apiUrls } from '@/config/api'
 
@@ -194,14 +194,36 @@ export function useSell() {
     return '#FFFFFF'
   }
 
+  // 同类请求只保留最后一次，旧请求取消，避免快速翻页或切换筛选时旧数据覆盖新数据
+  const dataController = ref(null)
+  const statsController = ref(null)
+  const createAbortSignal = (controllerRef) => {
+    controllerRef.value?.abort()
+    controllerRef.value = new AbortController()
+    return controllerRef.value.signal
+  }
+
+  onBeforeUnmount(() => {
+    dataController.value?.abort()
+    statsController.value?.abort()
+  })
+
+  // 筛选条件变化后重新查询：关键词搜索的结果是按当时的筛选条件查的，不能沿用（统计由加载函数一并刷新）
+  const reloadByFilter = () => {
+    isSearchMode.value = false
+    return loadSellData()
+  }
+
   const loadTotalStats = async () => {
     if (isSearchMode.value) {
+      statsController.value?.abort()
       const stats = computeStatsFromData(allSearchResults.value)
       totalStats.value = stats
       totalItems.value = stats.totalCount
       return
     }
 
+    const signal = createAbortSignal(statsController)
     try {
       const payload = {
         source: sourceFilter.value || null,
@@ -220,6 +242,7 @@ export function useSell() {
 
       const response = await fetch(apiUrls.sellStatsFiltered(), {
         method: 'POST',
+        signal,
         headers: {
           'Content-Type': 'application/json'
         },
@@ -246,6 +269,7 @@ export function useSell() {
         throw new Error(statsData?.message || '统计接口返回失败')
       }
     } catch (error) {
+      if (signal.aborted) return
       console.error('获取总统计失败:', error)
       const fallbackStats = computeStatsFromData(sellData.value)
       totalStats.value = fallbackStats
@@ -254,12 +278,12 @@ export function useSell() {
   }
   const handleDataUserChange = () => {
     currentPage.value = 1
-    loadSellData()
-    loadTotalStats()
+    reloadByFilter()
   }
 
   const searchByName = async (itemName) => {
     loading.value = true
+    const signal = createAbortSignal(dataController)
     try {
       
       // 构建过滤条件，包含搜索关键词和其他过滤条件
@@ -281,6 +305,7 @@ export function useSell() {
       // 使用组合查询接口获取所有搜索结果（不分页）
       const response = await fetch(apiUrls.sellDataFiltered(), {
         method: 'POST',
+        signal,
         mode: 'cors',
         headers: {
           'Content-Type': 'application/json',
@@ -332,6 +357,7 @@ export function useSell() {
       
       // 获取搜索结果的统计
       await loadTotalStats()
+      if (signal.aborted) return
       
       if (searchResults.length === 0) {
         ElMessage.info(`未找到包含"${itemName}"的武器`)
@@ -340,6 +366,7 @@ export function useSell() {
       }
       
     } catch (error) {
+      if (signal.aborted) return
       console.error('搜索失败:', error)
       ElMessage.error(`搜索失败: ${error.message}`)
       isSearchMode.value = false
@@ -347,7 +374,7 @@ export function useSell() {
       sellData.value = []
       totalItems.value = 0
     } finally {
-      loading.value = false
+      if (!signal.aborted) loading.value = false
     }
   }
 
@@ -357,14 +384,14 @@ export function useSell() {
       return
     }
     
+    if (searchText.value.trim()) {
+      await searchByName(searchText.value.trim())
+      return
+    }
+
     loading.value = true
+    const signal = createAbortSignal(dataController)
     try {
-      // 如果有搜索关键词但不在搜索模式，执行搜索
-      if (searchText.value.trim()) {
-        await searchByName(searchText.value.trim())
-        return
-      }
-      
       // 退出搜索模式，进入普通模式
       isSearchMode.value = false
       allSearchResults.value = []
@@ -393,6 +420,7 @@ export function useSell() {
       // 使用组合查询接口
       const response = await fetch(apiUrls.sellDataFiltered(), {
         method: 'POST',
+        signal,
         mode: 'cors',
         headers: {
           'Content-Type': 'application/json',
@@ -459,6 +487,7 @@ export function useSell() {
       
       // 获取总数统计（子状态优先）
       await loadTotalStats()
+      if (signal.aborted) return
       
       if (sellData.value.length === 0) {
         ElMessage.info('暂无出售数据')
@@ -467,6 +496,7 @@ export function useSell() {
       }
       
     } catch (error) {
+      if (signal.aborted) return
       console.error('加载出售数据失败:', error)
       
       // 根据错误类型显示不同的错误信息
@@ -484,7 +514,7 @@ export function useSell() {
       sellData.value = []
       totalItems.value = 0
     } finally {
-      loading.value = false
+      if (!signal.aborted) loading.value = false
     }
   }
 
@@ -544,23 +574,16 @@ export function useSell() {
     statusSubFilter.value = ''
     await loadStatusSubList()
 
-    // 如果是搜索模式，只需要更新统计，不需要重新加载数据
-    if (isSearchMode.value && searchText.value.trim()) {
-      await loadTotalStats()
-    } else {
-      // 非搜索模式，重新加载数据
-      loadSellData()
-    }
+    reloadByFilter()
   }
   const handleStatusSubChange = () => {
     currentPage.value = 1
-    loadSellData()
+    reloadByFilter()
   }
 
   const handleSourceChange = () => {
     currentPage.value = 1
-    loadSellData()
-    loadTotalStats()
+    reloadByFilter()
   }
 
   const handleSortChange = ({ column, prop, order }) => {
@@ -661,11 +684,13 @@ export function useSell() {
     }
 
     loading.value = true
+    const signal = createAbortSignal(dataController)
     try {
       const [startDate, endDate] = dateRange.value
 
       const response = await fetch(apiUrls.sellSearchTimeRange(startDate, endDate), {
         method: 'GET',
+        signal,
         mode: 'cors',
         headers: {
           'Accept': 'application/json',
@@ -712,6 +737,7 @@ export function useSell() {
 
       // 获取时间搜索结果的统计
       await loadTimeRangeStats(startDate, endDate)
+      if (signal.aborted) return
 
       if (searchResults.length === 0) {
         ElMessage.info(`在 ${startDate} 至 ${endDate} 期间未找到出售记录`)
@@ -720,6 +746,7 @@ export function useSell() {
       }
 
     } catch (error) {
+      if (signal.aborted) return
       console.error('时间搜索失败:', error)
       ElMessage.error(`时间搜索失败: ${error.message}`)
       isSearchMode.value = false
@@ -728,15 +755,17 @@ export function useSell() {
       sellData.value = []
       totalItems.value = 0
     } finally {
-      loading.value = false
+      if (!signal.aborted) loading.value = false
     }
   }
 
   const loadTimeRangeStats = async (startDate, endDate) => {
+    const signal = createAbortSignal(statsController)
     try {
       
       const response = await fetch(apiUrls.sellStatsTimeRange(startDate, endDate), {
         method: 'GET',
+        signal,
         mode: 'cors',
         headers: {
           'Accept': 'application/json',
@@ -762,6 +791,7 @@ export function useSell() {
         console.error('时间范围统计API返回数据格式错误:', statsData)
       }
     } catch (error) {
+      if (signal.aborted) return
       console.error('获取时间范围统计失败:', error)
       totalStats.value = {
         totalCount: 0,
@@ -854,6 +884,7 @@ export function useSell() {
     }
 
     loading.value = true
+    const signal = createAbortSignal(dataController)
     try {
       const requestData = {
         weapon_type: weaponTypeFilter.value,
@@ -864,6 +895,7 @@ export function useSell() {
 
       const response = await fetch(apiUrls.sellSearchByTypeWear(), {
         method: 'POST',
+        signal,
         headers: {
           'Content-Type': 'application/json'
         },
@@ -904,15 +936,17 @@ export function useSell() {
         ElMessage.error(result.message || '搜索失败')
       }
     } catch (error) {
+      if (signal.aborted) return
       console.error('按类型和磨损搜索失败:', error)
       ElMessage.error('搜索失败')
     } finally {
-      loading.value = false
+      if (!signal.aborted) loading.value = false
     }
   }
 
   // 获取按类型和磨损筛选的统计数据
   const loadStatsByTypeAndWear = async () => {
+    const signal = createAbortSignal(statsController)
     try {
       const requestData = {
         weapon_type: weaponTypeFilter.value,
@@ -921,6 +955,7 @@ export function useSell() {
 
       const response = await fetch(apiUrls.sellStatsByTypeWear(), {
         method: 'POST',
+        signal,
         headers: {
           'Content-Type': 'application/json'
         },
@@ -940,6 +975,7 @@ export function useSell() {
         }
       }
     } catch (error) {
+      if (signal.aborted) return
       console.error('获取筛选统计数据失败:', error)
     }
   }

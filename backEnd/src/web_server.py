@@ -7,12 +7,17 @@ Web 页面服务 (端口 9003)
 """
 import os
 import sys
+import gzip
+import zlib
 import logging
+from functools import lru_cache
+from urllib.parse import quote
 
-import requests
 from flask import Flask, send_from_directory, request, Response, jsonify
+from werkzeug.security import safe_join
 
 from src.units import access_guard
+from src.units.local_http import local_request
 
 # 代理目标
 BACKEND_URL = 'http://127.0.0.1:9001'
@@ -42,8 +47,27 @@ _DROP_REQUEST_HEADERS = {'host', 'origin', 'referer', 'connection', 'keep-alive'
                          # 客户端自带的来源地址头不可信（可伪造来绕过登录失败节流），统一由代理重写
                          'x-real-ip', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto'}
 
-# 只给 Spider 服务端直连用的接口，不经 9003 对外（返回完整的 CSQAQ ApiToken，前端用不到）
-_INTERNAL_ONLY_API_SUFFIXES = ('/settings/data_source/csqaq/config',)
+# 只给 Spider 服务端直连用的接口，不经 9003 对外（返回完整的 token / cookie，前端用不到）
+_INTERNAL_ONLY_API_PREFIXES = (
+    'backENDV2/src/use_webside/settings/data_source/csqaq/config/',
+    'backENDV2/src/unites/search_config/get/',
+    'backENDV2/src/use_webside/inventory/units/accounts/steam_config/',
+)
+
+
+def _is_internal_only(path):
+    normalized = '/'.join(seg for seg in path.split('/') if seg) + '/'
+    return normalized.startswith(_INTERNAL_ONLY_API_PREFIXES)
+
+
+def _upstream_path(path):
+    """
+    path 是 Flask 解码后的值，转发前必须重新编码：否则其中的 ? # % 会被当成分隔符或再解码一次，
+    实际请求的接口就和上面校验过的不是同一个。含 . / .. 路径段的返回 None（会被 requests 归并成别的路径）。
+    """
+    if any(seg in ('.', '..') for seg in path.split('/')):
+        return None
+    return quote(path, safe='/')
 
 
 def _forward_headers():
@@ -59,11 +83,32 @@ _LONG_TASK_READ_TIMEOUT = 3600
 _LONG_TASK_PATHS = ('migrateToMysql', 'migrateToSqlite', 'backupToMysql', 'executeSqlFile',
                     'database_manager/units/data/restore', 'database_manager/units/data/download',
                     'database_manager/units/data/backup',
-                    'version_update/units/update/downloadUpdate', 'dev_tools/units/csqaq/fetchPriceHistory')
+                    'version_update/units/update/downloadUpdate', 'dev_tools/units/csqaq/fetchPriceHistory',
+                    'data_source/syncNewData', 'data_source/syncHistoryData')
 
 
 def _read_timeout(path):
     return _LONG_TASK_READ_TIMEOUT if any(key in path for key in _LONG_TASK_PATHS) else _READ_TIMEOUT
+
+
+def _should_gzip(resp):
+    """只压缩 JSON 响应（列表接口动辄几百 KB，外网访问时差别明显）；SSE、文件下载等原样转发"""
+    if 'gzip' not in request.headers.get('Accept-Encoding', ''):
+        return False
+    if not resp.headers.get('Content-Type', '').startswith('application/json'):
+        return False
+    length = resp.headers.get('Content-Length')
+    return not (length and length.isdigit() and int(length) < 1024)
+
+
+def _gzip_stream(chunks):
+    """边读边压缩，不必等上游响应全部读完"""
+    compressor = zlib.compressobj(6, zlib.DEFLATED, 31)  # wbits=31 输出 gzip 格式
+    for chunk in chunks:
+        data = compressor.compress(chunk)
+        if data:
+            yield data
+    yield compressor.flush()
 
 
 def _deny(kind, path):
@@ -80,13 +125,16 @@ def proxy_api(path):
     denied = _deny('api', path)
     if denied:
         return denied
-    if path.rstrip('/').endswith(_INTERNAL_ONLY_API_SUFFIXES):
+    if _is_internal_only(path):
         return jsonify({'success': False, 'message': '该接口仅供内部服务使用'}), 403
+    upstream_path = _upstream_path(path)
+    if upstream_path is None:
+        return jsonify({'success': False, 'message': '无效的请求路径'}), 400
     try:
-        url = f'{BACKEND_URL}/{path}'
+        url = f'{BACKEND_URL}/{upstream_path}'
 
         # 一律流式转发：SSE 进度能实时到达前端，下载整库等大文件也不会整个读进内存
-        resp = requests.request(
+        resp = local_request(
             method=request.method,
             url=url,
             headers=_forward_headers(),
@@ -101,9 +149,13 @@ def proxy_api(path):
         excluded_headers = ['content-encoding', 'content-length', 'transfer-encoding', 'connection']
         headers = [(name, value) for name, value in resp.raw.headers.items()
                    if name.lower() not in excluded_headers]
+        body = resp.iter_content(chunk_size=8192)
+        if _should_gzip(resp):
+            body = _gzip_stream(body)
+            headers += [('Content-Encoding', 'gzip'), ('Vary', 'Accept-Encoding')]
 
         return Response(
-            resp.iter_content(chunk_size=8192),
+            body,
             resp.status_code,
             headers,
             direct_passthrough=True
@@ -120,11 +172,14 @@ def proxy_spider(path):
     denied = _deny('spider', path)
     if denied:
         return denied
+    upstream_path = _upstream_path(path)
+    if upstream_path is None:
+        return jsonify({'success': False, 'message': '无效的请求路径'}), 400
     try:
-        url = f'{SPIDER_URL}/{path}'
+        url = f'{SPIDER_URL}/{upstream_path}'
 
         # 转发请求
-        resp = requests.request(
+        resp = local_request(
             method=request.method,
             url=url,
             headers=_forward_headers(),
@@ -139,8 +194,12 @@ def proxy_spider(path):
         excluded_headers = ['content-encoding', 'content-length', 'transfer-encoding', 'connection']
         headers = [(name, value) for name, value in resp.raw.headers.items()
                    if name.lower() not in excluded_headers]
+        body = resp.iter_content(chunk_size=1024)
+        if _should_gzip(resp):
+            body = _gzip_stream(body)
+            headers += [('Content-Encoding', 'gzip'), ('Vary', 'Accept-Encoding')]
 
-        return Response(resp.iter_content(chunk_size=1024), resp.status_code, headers)
+        return Response(body, resp.status_code, headers)
     except Exception as e:
         print(f"Spider代理错误: {e}")
         return {'success': False, 'error': 'Spider 服务暂时不可用，请稍后重试'}, 502
@@ -156,17 +215,57 @@ def serve_static(path):
     """
     # 如果是根路径，直接返回 index.html
     if path == '':
-        return send_from_directory(web_app.static_folder, 'index.html')
+        return _send_index()
 
-    # 构建完整的文件路径
-    static_file_path = os.path.join(web_app.static_folder, path)
+    # 构建完整的文件路径。必须先经 safe_join 校验再碰文件系统：路径里的 \\主机\共享 会让 os.path.join
+    # 丢掉前面的目录，仅仅判断文件是否存在就会让 Windows 去连那台主机
+    static_file_path = safe_join(web_app.static_folder, path)
 
     # 如果文件存在且是文件（不是目录），返回该文件
-    if os.path.exists(static_file_path) and os.path.isfile(static_file_path):
+    if static_file_path and os.path.isfile(static_file_path):
+        if path.startswith('assets/'):
+            return _send_asset(path)
         return send_from_directory(web_app.static_folder, path)
 
+    # 构建产物不存在就是 404：回 index.html 会让浏览器把网页当成 JS/CSS 解析，报出难懂的错误
+    if path.startswith('assets/'):
+        return jsonify({'success': False, 'message': '文件不存在'}), 404
+
     # SPA fallback - 所有未匹配的路由返回 index.html（支持 /inventory、/settings 等前端路由）
-    return send_from_directory(web_app.static_folder, 'index.html')
+    return _send_index()
+
+
+# assets/ 下的文件名带内容 hash，内容不会变：让浏览器长期缓存，并对文本资源做 gzip（element-plus 约 980KB → 320KB）
+_GZIP_MIMETYPES = {'.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json'}
+_GZIP_MIN_SIZE = 1024
+
+
+@lru_cache(maxsize=256)
+def _gzip_file(file_path, mtime):
+    """压缩结果按 (路径, 修改时间) 缓存在内存里，每个文件只压缩一次"""
+    with open(file_path, 'rb') as f:
+        return gzip.compress(f.read(), compresslevel=6)
+
+
+def _send_asset(path):
+    file_path = safe_join(web_app.static_folder, path)
+    mimetype = _GZIP_MIMETYPES.get(os.path.splitext(path)[1].lower())
+    if (file_path and mimetype and 'gzip' in request.headers.get('Accept-Encoding', '')
+            and os.path.getsize(file_path) >= _GZIP_MIN_SIZE):
+        resp = Response(_gzip_file(file_path, os.path.getmtime(file_path)), mimetype=mimetype)
+        resp.headers['Content-Encoding'] = 'gzip'
+        resp.headers['Vary'] = 'Accept-Encoding'
+    else:
+        resp = send_from_directory(web_app.static_folder, path)
+    resp.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+    return resp
+
+
+def _send_index():
+    # index.html 引用的 assets 文件名每次构建都会变，必须每次向服务器确认，否则更新后浏览器可能还用旧页面
+    resp = send_from_directory(web_app.static_folder, 'index.html')
+    resp.headers['Cache-Control'] = 'no-cache'
+    return resp
 
 
 def run_web_server():

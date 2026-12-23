@@ -161,5 +161,9 @@ class SellModel(BaseModel):
             {
                 'name': 'sell_idx',
                 'columns': ['weapon_name', 'item_name', 'weapon_float', 'float_range', 'price', 'buyer_name', 'order_time', 'status', 'from']
+            },
+            {
+                'name': 'sell_idx_order_time',
+                'columns': ['order_time']
             }
         ]

@@ -146,6 +146,10 @@ class SteamInventoryModel(BaseModel):
         }
     
     @classmethod
+    def get_keep_existing_fields(cls) -> List[str]:
+        return ['buy_price']
+
+    @classmethod
     def get_indexes(cls) -> List[Dict[str, Any]]:
         return [
             {

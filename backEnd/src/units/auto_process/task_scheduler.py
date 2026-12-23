@@ -6,9 +6,65 @@ import threading
 import time
 import json
 import requests
-from datetime import datetime
+from datetime import datetime, timedelta
 from src.units.execution_db import Date_base
+from src.units.local_http import local_request
 from src.units.log import Log
+
+# 任务执行结果，写在任务配置 JSON 的 lastStatus 里：
+# success 成功 / failed 失败 / unknown 等待超时，对方可能仍在执行 / skipped 依赖的数据源未启用，本次没有执行
+STATUS_SUCCESS = 'success'
+STATUS_FAILED = 'failed'
+STATUS_UNKNOWN = 'unknown'
+STATUS_SKIPPED = 'skipped'
+
+# 连续失败达到这个次数时写一条系统通知（只在刚好达到时写一次，成功或重新启用后重新计数）
+FAIL_NOTIFY_COUNT = 3
+
+# 调度器写执行结果、接口改任务配置，都是「读出整个 JSON 再写回」，用同一把锁避免互相覆盖
+task_config_lock = threading.RLock()
+
+
+def parse_next_run(value):
+    """解析 nextRun；缺失或格式不对返回 None（按已到期处理，否则任务永远不会执行）"""
+    try:
+        return datetime.strptime(value, '%Y-%m-%d %H:%M:%S')
+    except (TypeError, ValueError):
+        return None
+
+
+def task_interval(config):
+    """任务间隔（分钟），缺失或非法时用 30"""
+    try:
+        return max(int(config.get('interval') or 30), 1)
+    except (TypeError, ValueError):
+        return 30
+
+
+def _response_result(response):
+    """把 Spider / 后端接口的响应转成 (状态, 说明)"""
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    message = str(data.get('message') or data.get('error') or '')
+    if response.status_code == 409:
+        # 上一次的任务还在 Spider 里跑（通常是之前等待超时），不算失败
+        return STATUS_UNKNOWN, message or '上一次任务仍在执行'
+    if response.status_code == 200 and data.get('success'):
+        return STATUS_SUCCESS, message
+    if response.status_code == 200:
+        return STATUS_FAILED, message or '接口没有返回成功标志'
+    return STATUS_FAILED, f"HTTP {response.status_code} {message}".strip()
+
+
+def _request_error_result(e):
+    """请求异常转成 (状态, 说明)：已连上但等不到响应时，对方可能还在执行，不能当作失败"""
+    if isinstance(e, requests.exceptions.Timeout) and not isinstance(e, requests.exceptions.ConnectTimeout):
+        return STATUS_UNKNOWN, '等待响应超时，任务可能仍在执行，结果未知'
+    return STATUS_FAILED, f"请求失败: {e}"
 
 class TaskScheduler:
     """任务调度器类"""
@@ -215,30 +271,26 @@ class TaskScheduler:
                 
                 try:
                     config = json.loads(row[3]) if row[3] else {}
-                    next_run_str = config.get('nextRun')
+                    next_run_time = parse_next_run(config.get('nextRun'))
 
-                    # 检查是否到期
-                    if next_run_str:
-                        next_run_time = datetime.strptime(next_run_str, '%Y-%m-%d %H:%M:%S')
-
-                        # 如果当前时间已经超过或等于 nextRun 时间，则需要执行
-                        if now >= next_run_time:
-                            # 数据源未启用时跳过本次执行，推迟到下个周期再检查
-                            is_valid, reason = self._validate_task_source_enabled(automate_type, config)
-                            if not is_valid:
-                                self.log.write_log(
-                                    f"任务依赖数据源未启用，跳过本次执行: {task_name} (ID: {task_id})，原因: {reason}",
-                                    'warning'
-                                )
-                                self._update_task_execution_time(task_id, executed=False)
-                                continue
-                            due_tasks.append({
-                                'task_id': task_id,
-                                'task_name': task_name,
-                                'automate_type': automate_type,
-                                'config': config,
-                                'next_run': next_run_str
-                            })
+                    # 如果当前时间已经超过或等于 nextRun 时间（没有 nextRun 也算到期），则需要执行
+                    if next_run_time is None or now >= next_run_time:
+                        # 数据源未启用时跳过本次执行，推迟到下个周期再检查
+                        is_valid, reason = self._validate_task_source_enabled(automate_type, config)
+                        if not is_valid:
+                            self.log.write_log(
+                                f"任务依赖数据源未启用，跳过本次执行: {task_name} (ID: {task_id})，原因: {reason}",
+                                'warning'
+                            )
+                            self._update_task_execution_time(task_id, status=STATUS_SKIPPED, message=reason)
+                            continue
+                        due_tasks.append({
+                            'task_id': task_id,
+                            'task_name': task_name,
+                            'automate_type': automate_type,
+                            'config': config,
+                            'next_run': config.get('nextRun')
+                        })
                     
                 except (json.JSONDecodeError, ValueError) as e:
                     self.log.write_log(f"解析任务配置失败 (taskId={task_id}): {e}", 'error')
@@ -249,10 +301,10 @@ class TaskScheduler:
                 self.log.write_log(f"发现 {len(due_tasks)} 个到期任务，开始执行", 'info')
                 
                 for task in due_tasks:
+                    task_id = task['task_id']
+                    # 尝试获取执行锁（阻塞等待，直到可以执行）
+                    self.execution_lock.acquire()
                     try:
-                        # 尝试获取执行锁（阻塞等待，直到可以执行）
-                        self.execution_lock.acquire()
-
                         # 记录开始执行
                         with self.lock:
                             self.currently_executing[task['task_id']] = {
@@ -262,25 +314,39 @@ class TaskScheduler:
                                 'config': task['config']
                             }
 
+                        # 排队期间可能已被停用、改配置或进入维护模式，真正开始前重新确认一次
+                        # （必须在上面登记「正在执行」之后：数据库迁移是先暂停、再看有没有执行中的任务）
+                        task = self._reload_due_task(task)
+                        if task is None:
+                            continue
+
+                        # 先把 nextRun 推到下个周期再执行：执行中途崩溃或被更新重启时，启动后不会立刻重复执行。
+                        # 推进失败就不执行，否则每 30 秒会重复一次
+                        if not self._update_task_execution_time(task['task_id']):
+                            continue
+
                         self.log.write_log(
                             f"开始执行到期任务: {task['task_name']} (ID: {task['task_id']}, 计划时间: {task['next_run']})",
                             'info'
                         )
 
                         # 执行任务
-                        self._execute_task(task)
+                        status, message = self._execute_task(task)
 
-                        # 更新执行时间
-                        self._update_task_execution_time(task['task_id'])
+                        # 更新执行时间和结果
+                        self._update_task_execution_time(task['task_id'], status=status, message=message)
 
-                        self.log.write_log(f"任务 {task['task_name']} 执行完成", 'info')
+                        if status == STATUS_SUCCESS:
+                            self.log.write_log(f"任务 {task['task_name']} 执行完成", 'info')
+                        else:
+                            self.log.write_log(f"任务 {task['task_name']} 未成功 ({status}): {message}", 'warning')
 
                     except Exception as e:
-                        self.log.write_log(f"执行任务失败 ({task['task_name']}): {str(e)}", 'error')
+                        self.log.write_log(f"执行任务失败 (ID: {task_id}): {str(e)}", 'error')
                     finally:
                         # 移除执行记录
                         with self.lock:
-                            self.currently_executing.pop(task['task_id'], None)
+                            self.currently_executing.pop(task_id, None)
 
                         # 释放执行锁
                         self.execution_lock.release()
@@ -396,90 +462,139 @@ class TaskScheduler:
         except Exception as e:
             self.log.write_log(f"重新加载任务失败 (taskId={task_id}): {str(e)}", 'error')
     
-    def _update_task_execution_time(self, task_id, executed=True):
-        """更新任务执行时间到数据库(存储在value JSON中)
+    def _reload_due_task(self, task):
+        """重新读取任务，仍然启用、到期且未处于维护模式时返回最新配置，否则返回 None"""
+        if self.paused:
+            return None
+        task_id = task['task_id']
+        success, result = Date_base().select(
+            f"SELECT dataName, key1, value FROM config WHERE dataID = {int(task_id)} "
+            f"AND key2 = 'auto_manager' AND status = '1'")
+        if not success or not result:
+            self.log.write_log(f"任务已被停用或删除，跳过本次执行: {task['task_name']} (ID: {task_id})", 'info')
+            return None
+        config = json.loads(result[0][2]) if result[0][2] else {}
+        next_run_time = parse_next_run(config.get('nextRun'))
+        if next_run_time is not None and datetime.now() < next_run_time:
+            return None
+        is_valid, reason = self._validate_task_source_enabled(result[0][1], config)
+        if not is_valid:
+            self._update_task_execution_time(task_id, status=STATUS_SKIPPED, message=reason)
+            return None
+        return {
+            'task_id': task_id,
+            'task_name': result[0][0],
+            'automate_type': result[0][1],
+            'config': config,
+            'next_run': config.get('nextRun')
+        }
 
-        executed=False 时仅推迟 nextRun，不更新 lastRun(用于数据源未启用时跳过执行)
+    def _update_task_execution_time(self, task_id, status=None, message=''):
+        """更新任务执行时间和结果到数据库(存储在value JSON中)，成功返回 True
+
+        nextRun 一律推到「现在 + 间隔」。status 为空表示即将开始执行，只推进 nextRun；
+        skipped 不更新 lastRun；连续失败次数 failCount 只由 success 清零、failed 累加，超时和跳过不改变它
         """
         try:
-            from datetime import datetime, timedelta
-            
             from src.db_manager.database import DatabaseManager
 
             db = DatabaseManager()
 
-            # 获取当前配置（参数化查询）
-            result = db.execute_query(
-                "SELECT value FROM config WHERE dataID = ? AND key2 = 'auto_manager'",
-                (int(task_id),))
+            with task_config_lock:
+                # 获取当前配置（参数化查询）
+                result = db.execute_query(
+                    "SELECT value, dataName FROM config WHERE dataID = ? AND key2 = 'auto_manager'",
+                    (int(task_id),))
 
-            if result and result[0][0]:
-                # 解析现有配置（只用来读取间隔时间）
+                if not result or not result[0][0]:
+                    return False
+
                 current_config = json.loads(result[0][0])
-
-                # 获取间隔时间
-                interval = current_config.get('interval', 30)
 
                 # 计算时间
                 now = datetime.now()
-                next_run = (now + timedelta(minutes=interval)).strftime('%Y-%m-%d %H:%M:%S')
-                last_run = now.strftime('%Y-%m-%d %H:%M:%S')
+                fields = {'nextRun': (now + timedelta(minutes=task_interval(current_config))).strftime('%Y-%m-%d %H:%M:%S')}
+                fail_count = 0
+                if status:
+                    fail_count = int(current_config.get('failCount') or 0)
+                    if status == STATUS_SUCCESS:
+                        fail_count = 0
+                    elif status == STATUS_FAILED:
+                        fail_count += 1
+                    fields['lastStatus'] = status
+                    fields['lastError'] = '' if status == STATUS_SUCCESS else str(message or '')[:200]
+                    fields['failCount'] = fail_count
+                    if status != STATUS_SKIPPED:
+                        fields['lastRun'] = now.strftime('%Y-%m-%d %H:%M:%S')
 
-                # 用 json_set 只改 nextRun / lastRun 两个键，不整体覆盖 value，
+                # 用 json_set 只改这几个键，不整体覆盖 value，
                 # 避免把执行期间用户在前端保存的其他配置改回旧值（SQLite JSON1 与 MySQL 均支持）
-                if executed:
-                    update_sql = ("UPDATE config SET value = json_set(value, '$.nextRun', ?, '$.lastRun', ?) "
-                                  "WHERE dataID = ? AND key2 = 'auto_manager'")
-                    params = (next_run, last_run, int(task_id))
-                else:
-                    update_sql = ("UPDATE config SET value = json_set(value, '$.nextRun', ?) "
-                                  "WHERE dataID = ? AND key2 = 'auto_manager'")
-                    params = (next_run, int(task_id))
-                db.execute_update(update_sql, params)
+                placeholders = ', '.join(f"'$.{key}', ?" for key in fields)
+                db.execute_update(
+                    f"UPDATE config SET value = json_set(value, {placeholders}) "
+                    "WHERE dataID = ? AND key2 = 'auto_manager'",
+                    (*fields.values(), int(task_id)))
 
-                self.log.write_log(f"任务执行时间已更新 (ID: {task_id}): lastRun={last_run if executed else current_config.get('lastRun')}, nextRun={next_run}", 'info')
-            
+            self.log.write_log(f"任务执行时间已更新 (ID: {task_id}): {fields}", 'info')
+
+            if status == STATUS_FAILED and fail_count == FAIL_NOTIFY_COUNT:
+                self._notify_task_failed(db, task_id, result[0][1], fields['lastError'])
+            return True
+
         except Exception as e:
             self.log.write_log(f"更新任务执行时间失败 (taskId={task_id}): {str(e)}", 'error')
+            return False
+
+    def _notify_task_failed(self, db, task_id, task_name, message):
+        """写一条系统通知，提醒用户自动任务一直在失败"""
+        try:
+            db.execute_update(
+                "INSERT INTO sys_message (notification_id, title, content, type, level, is_read, source, "
+                "related_id, create_time) "
+                "SELECT COALESCE(MAX(notification_id), 0) + 1, ?, ?, 'error', 'error', 0, 'auto_manager', ?, ? "
+                "FROM sys_message",
+                (f"自动任务连续失败：{task_name}",
+                 f"「{task_name}」已连续失败 {FAIL_NOTIFY_COUNT} 次，最近一次原因：{message or '未知'}。"
+                 f"任务仍会按间隔继续尝试，请检查账号登录状态和任务配置。",
+                 str(task_id), datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
+        except Exception as e:
+            self.log.write_log(f"写入自动任务失败通知出错 (taskId={task_id}): {str(e)}", 'error')
     
     def _execute_task(self, task_info):
-        """执行具体任务"""
+        """执行具体任务，返回 (状态, 说明)"""
         task_id = task_info['task_id']
         task_name = task_info['task_name']
         automate_type = task_info['automate_type']
         config = task_info['config']
-
-        # 维护模式期间不启动新任务（兜底，正常路径已在轮询处拦截）
-        if self.paused:
-            self.log.write_log(f"调度器处于维护模式，跳过任务: {task_name} (ID: {task_id})", 'info')
-            return
 
         self.log.write_log(f"开始执行任务: {task_name} (ID: {task_id})", 'info')
 
         try:
             if automate_type == 'auto_update':
                 # 自动更新数据任务
-                self._execute_update_task(task_info)
+                return self._execute_update_task(task_info)
             elif automate_type == 'auto_fetch':
                 # 自动获取数据任务
-                self._execute_fetch_task(task_info)
+                return self._execute_fetch_task(task_info)
             elif automate_type == 'auto_platform_price':
                 # 更新饰品平台价格
-                self._execute_platform_price_task(task_info)
+                return self._execute_platform_price_task(task_info)
             elif automate_type == 'auto_search_weapon':
                 # 自动搜索饰品任务
-                self._execute_search_weapon_task(task_info)
+                return self._execute_search_weapon_task(task_info)
             elif automate_type == 'auto_refresh_auth':
                 # 更新Steam认证
-                self._execute_refresh_auth_task(task_info)
+                return self._execute_refresh_auth_task(task_info)
             elif automate_type == 'auto_stock_price':
                 # 独立更新任务：更新库存组件平台价格（对全部账号执行）
-                self._execute_stock_price_task(task_info)
+                return self._execute_stock_price_task(task_info)
             else:
                 self.log.write_log(f"未知的任务类型: {automate_type}", 'error')
+                return STATUS_FAILED, f"未知的任务类型: {automate_type}"
 
         except Exception as e:
             self.log.write_log(f"任务执行异常 ({task_name}): {str(e)}", 'error')
+            return STATUS_FAILED, str(e)
     
     def _execute_update_task(self, task_info):
         """执行更新类任务"""
@@ -520,7 +635,7 @@ class TaskScheduler:
                     """
                 else:
                     self.log.write_log(f"未知的任务类型: {selected_task}", 'error')
-                    return
+                    return STATUS_FAILED, f"未知的任务类型: {selected_task}"
                 
                 success, result = db.select(query_sql)
                 
@@ -529,14 +644,14 @@ class TaskScheduler:
                     self.log.write_log(f"从配置ID {steam_config_id} 获取到 Steam ID: {steam_id}", 'info')
                 else:
                     self.log.write_log(f"未找到配置ID {steam_config_id} 对应的Steam ID", 'error')
-                    return
+                    return STATUS_FAILED, f"未找到配置ID {steam_config_id} 对应的Steam ID"
             except Exception as e:
                 self.log.write_log(f"查询Steam ID失败: {str(e)}", 'error')
-                return
+                return STATUS_FAILED, f"查询Steam ID失败: {str(e)}"
         
         if not steam_id:
             self.log.write_log(f"任务 {task_info['task_name']} 缺少 Steam ID", 'error')
-            return
+            return STATUS_FAILED, f"任务 {task_info['task_name']} 缺少 Steam ID"
         
         # 根据任务类型调用相应的API (与前端 Inventory.vue 保持一致)
         spider_base_url = "http://127.0.0.1:9002"  # Spider服务地址
@@ -545,7 +660,8 @@ class TaskScheduler:
             if selected_task == 'update_steam_inventory':
                 # 更新Steam库存 - 调用Spider接口，与前端Inventory页面逻辑一致
                 self.log.write_log(f"开始更新Steam库存: {steam_id}", 'info')
-                response = requests.post(
+                response = local_request(
+                    'POST',
                     f"{spider_base_url}/spiderApiV2/src/web_site/steam/units/inventory/getInventory",
                     json={'steamId': steam_id},
                     timeout=300  # 5分钟超时
@@ -559,11 +675,13 @@ class TaskScheduler:
                         self.log.write_log(f"更新Steam库存失败: {steam_id}, 消息: {response_data.get('message', '')}", 'error')
                 else:
                     self.log.write_log(f"更新Steam库存HTTP错误: {steam_id}, 状态码: {response.status_code}", 'error')
+                return _response_result(response)
                 
             elif selected_task == 'fetch_yyyp_price':
                 # 获取悠悠有品价格 - 与前端 Inventory.vue 的 fetchYYYPPrice 方法一致
                 self.log.write_log(f"开始获取悠悠有品价格: {steam_id}", 'info')
-                response = requests.post(
+                response = local_request(
+                    'POST',
                     f"{spider_base_url}/spiderApiV2/src/web_site/youping/units/settings/dev_tools/syncWeaponPrice",
                     json={'steamId': steam_id},
                     timeout=300
@@ -577,11 +695,13 @@ class TaskScheduler:
                         self.log.write_log(f"获取悠悠有品价格失败: {steam_id}, 消息: {response_data.get('message', '')}", 'error')
                 else:
                     self.log.write_log(f"获取悠悠有品价格HTTP错误: {steam_id}, 状态码: {response.status_code}", 'error')
+                return _response_result(response)
                 
             elif selected_task == 'fetch_buff_price':
                 # 获取BUFF价格 - 与前端 Inventory.vue 的 fetchBuffPrice 方法一致
                 self.log.write_log(f"开始获取BUFF价格: {steam_id}", 'info')
-                response = requests.post(
+                response = local_request(
+                    'POST',
                     f"{spider_base_url}/spiderApiV2/src/web_site/buff/units/inventory/getBUFFPrice",
                     json={'steamId': steam_id},
                     timeout=300
@@ -595,13 +715,20 @@ class TaskScheduler:
                         self.log.write_log(f"获取BUFF价格失败: {steam_id}, 消息: {response_data.get('message', '')}", 'error')
                 else:
                     self.log.write_log(f"获取BUFF价格HTTP错误: {steam_id}, 状态码: {response.status_code}", 'error')
-                
-        except requests.exceptions.Timeout:
+                return _response_result(response)
+
+            self.log.write_log(f"未知的任务类型: {selected_task}", 'error')
+            return STATUS_FAILED, f"未知的任务类型: {selected_task}"
+
+        except requests.exceptions.Timeout as e:
             self.log.write_log(f"任务执行超时: {task_info['task_name']}, Steam ID: {steam_id}", 'error')
+            return _request_error_result(e)
         except requests.exceptions.RequestException as e:
             self.log.write_log(f"API请求失败: {task_info['task_name']}, Steam ID: {steam_id}, 错误: {str(e)}", 'error')
+            return _request_error_result(e)
         except Exception as e:
             self.log.write_log(f"执行任务异常: {task_info['task_name']}, 错误: {str(e)}", 'error')
+            return STATUS_FAILED, str(e)
     
     def _execute_fetch_task(self, task_info):
         """执行数据采集类任务"""
@@ -611,7 +738,7 @@ class TaskScheduler:
         
         if not data_source_id:
             self.log.write_log(f"任务 {task_info['task_name']} 没有选择数据源", 'error')
-            return
+            return STATUS_FAILED, f"任务 {task_info['task_name']} 没有选择数据源"
         
         # 获取数据源配置
         db = Date_base()
@@ -628,7 +755,7 @@ class TaskScheduler:
             
             if not success or not result:
                 self.log.write_log(f"数据源不存在: ID={data_source_id}", 'error')
-                return
+                return STATUS_FAILED, f"数据源不存在: ID={data_source_id}"
             
             data_name = result[0][0]
             data_type = result[0][1]
@@ -644,9 +771,11 @@ class TaskScheduler:
                 data = {'steamID': steam_id}
                 self.log.write_log(f"请求BUFF采集 - URL: {url}, 数据: {data}", 'info')
                 
-                response = requests.post(url, json=data, timeout=600)
+                response = local_request('POST', url, json=data, timeout=600)
                 
-                self.log.write_log(f"BUFF数据采集完成: {data_name}, 状态: {response.status_code}, 响应: {response.text[:200]}", 'info')
+                status, message = _response_result(response)
+                self.log.write_log(f"BUFF数据采集结束: {data_name}, 状态: {response.status_code}, 响应: {response.text[:200]}", 'info' if status == STATUS_SUCCESS else 'error')
+                return status, message
                 
             elif selected_task == 'collect_youpin' and data_type == 'youpin':
                 # 采集悠悠有品数据（只需要传递steamId，后端会根据steamId获取完整配置）
@@ -654,9 +783,11 @@ class TaskScheduler:
                 data = {'steamId': steam_id}
                 self.log.write_log(f"请求悠悠有品采集 - URL: {url}, 数据: {data}", 'info')
 
-                response = requests.post(url, json=data, timeout=600)
+                response = local_request('POST', url, json=data, timeout=600)
 
-                self.log.write_log(f"悠悠有品数据采集完成: {data_name}, 状态: {response.status_code}, 响应: {response.text[:200]}", 'info')
+                status, message = _response_result(response)
+                self.log.write_log(f"悠悠有品数据采集结束: {data_name}, 状态: {response.status_code}, 响应: {response.text[:200]}", 'info' if status == STATUS_SUCCESS else 'error')
+                return status, message
 
             elif selected_task == 'collect_igxe' and data_type == 'igxe':
                 # 采集IGXE数据（只需要传递steamID，Spider 会据此取完整配置）
@@ -664,16 +795,24 @@ class TaskScheduler:
                 data = {'steamID': steam_id}
                 self.log.write_log(f"请求IGXE采集 - URL: {url}, 数据: {data}", 'info')
 
-                response = requests.post(url, json=data, timeout=600)
+                response = local_request('POST', url, json=data, timeout=600)
 
-                self.log.write_log(f"IGXE数据采集完成: {data_name}, 状态: {response.status_code}, 响应: {response.text[:200]}", 'info')
+                status, message = _response_result(response)
+                self.log.write_log(f"IGXE数据采集结束: {data_name}, 状态: {response.status_code}, 响应: {response.text[:200]}", 'info' if status == STATUS_SUCCESS else 'error')
+                return status, message
 
-        except requests.exceptions.Timeout:
+            self.log.write_log(f"数据源类型与任务不匹配: {selected_task}, 实际 {data_type}", 'error')
+            return STATUS_FAILED, f"数据源类型与任务不匹配: {selected_task}, 实际 {data_type}"
+
+        except requests.exceptions.Timeout as e:
             self.log.write_log(f"数据采集超时", 'error')
+            return _request_error_result(e)
         except requests.exceptions.RequestException as e:
             self.log.write_log(f"数据采集失败: {str(e)}", 'error')
+            return _request_error_result(e)
         except Exception as e:
             self.log.write_log(f"处理数据源失败 (ID={data_source_id}): {str(e)}", 'error')
+            return STATUS_FAILED, str(e)
 
     def _execute_platform_price_task(self, task_info):
         """执行饰品平台价格更新任务"""
@@ -684,7 +823,7 @@ class TaskScheduler:
 
         if not data_source_id:
             self.log.write_log(f"任务 {task_info['task_name']} 没有选择数据源", 'error')
-            return
+            return STATUS_FAILED, f"任务 {task_info['task_name']} 没有选择数据源"
 
         db = Date_base()
 
@@ -698,7 +837,7 @@ class TaskScheduler:
 
             if not success or not result:
                 self.log.write_log(f"数据源不存在: ID={data_source_id}", 'error')
-                return
+                return STATUS_FAILED, f"数据源不存在: ID={data_source_id}"
 
             data_name = result[0][0]
             data_type = result[0][1]
@@ -706,40 +845,48 @@ class TaskScheduler:
 
             if not steam_id:
                 self.log.write_log(f"数据源 {data_name} (ID={data_source_id}) 缺少 Steam ID", 'error')
-                return
+                return STATUS_FAILED, f"数据源 {data_name} (ID={data_source_id}) 缺少 Steam ID"
 
             spider_base_url = "http://127.0.0.1:9002"
 
             if selected_task == 'platform_youpin_price':
                 if data_type != 'youpin':
                     self.log.write_log(f"数据源类型与任务不匹配: 期望youpin, 实际 {data_type}", 'warning')
-                    return
+                    return STATUS_FAILED, f"数据源类型与任务不匹配: 期望youpin, 实际 {data_type}"
 
                 url = f"{spider_base_url}/spiderApiV2/src/web_site/youping/units/settings/dev_tools/syncWeaponTemplates"
                 payload = {'steamId': steam_id, 'syncHistory': sync_history}
                 self.log.write_log(f"开始更新悠悠有品饰品价格: {data_name}, URL: {url}, syncHistory: {sync_history}", 'info')
-                response = requests.post(url, json=payload, timeout=600)
-                self.log.write_log(f"悠悠有品饰品价格更新完成: 状态 {response.status_code}, 响应: {response.text[:200]}", 'info')
+                response = local_request('POST', url, json=payload, timeout=600)
+                status, message = _response_result(response)
+                self.log.write_log(f"悠悠有品饰品价格更新结束: 状态 {response.status_code}, 响应: {response.text[:200]}", 'info' if status == STATUS_SUCCESS else 'error')
+                return status, message
             
             elif selected_task == 'platform_buff_price':
                 if data_type != 'buff':
                     self.log.write_log(f"数据源类型与任务不匹配: 期望buff, 实际 {data_type}", 'warning')
-                    return
+                    return STATUS_FAILED, f"数据源类型与任务不匹配: 期望buff, 实际 {data_type}"
                 
                 url = f"{spider_base_url}/spiderApiV2/src/web_site/buff/units/settings/dev_tools/syncBuffTemplates"
                 payload = {'steamId': steam_id}
                 self.log.write_log(f"开始更新BUFF饰品价格: {data_name}, URL: {url}", 'info')
-                response = requests.post(url, json=payload, timeout=600)
-                self.log.write_log(f"BUFF饰品价格更新完成: 状态 {response.status_code}, 响应: {response.text[:200]}", 'info')
+                response = local_request('POST', url, json=payload, timeout=600)
+                status, message = _response_result(response)
+                self.log.write_log(f"BUFF饰品价格更新结束: 状态 {response.status_code}, 响应: {response.text[:200]}", 'info' if status == STATUS_SUCCESS else 'error')
+                return status, message
             else:
                 self.log.write_log(f"未知的平台价格任务类型: {selected_task}", 'error')
+                return STATUS_FAILED, f"未知的平台价格任务类型: {selected_task}"
         
-        except requests.exceptions.Timeout:
+        except requests.exceptions.Timeout as e:
             self.log.write_log(f"平台价格更新超时 (数据源ID={data_source_id})", 'error')
+            return _request_error_result(e)
         except requests.exceptions.RequestException as e:
             self.log.write_log(f"平台价格更新失败: {str(e)}", 'error')
+            return _request_error_result(e)
         except Exception as e:
             self.log.write_log(f"平台价格任务处理失败 (ID={data_source_id}): {str(e)}", 'error')
+            return STATUS_FAILED, str(e)
 
     def _execute_search_weapon_task(self, task_info):
         """执行自动搜索饰品任务"""
@@ -749,7 +896,7 @@ class TaskScheduler:
 
         if not search_config_id:
             self.log.write_log(f"任务 {task_info['task_name']} 未配置搜索配置ID", 'error')
-            return
+            return STATUS_FAILED, f"任务 {task_info['task_name']} 未配置搜索配置ID"
 
         if selected_task == 'search_weapon_rename':
             key1 = 'spider_rename'
@@ -761,7 +908,7 @@ class TaskScheduler:
             task_desc = '挂件饰品搜索'
         else:
             self.log.write_log(f"未知的搜索任务类型: {selected_task}", 'error')
-            return
+            return STATUS_FAILED, f"未知的搜索任务类型: {selected_task}"
 
         db = Date_base()
         try:
@@ -774,7 +921,7 @@ class TaskScheduler:
 
             if not success or not result:
                 self.log.write_log(f"搜索配置不存在: ID={search_config_id}, key1={key1}", 'error')
-                return
+                return STATUS_FAILED, f"搜索配置不存在: ID={search_config_id}, key1={key1}"
 
             config_name = result[0][0]
             config_value = json.loads(result[0][1]) if result[0][1] else {}
@@ -784,12 +931,12 @@ class TaskScheduler:
 
             if not steam_id:
                 self.log.write_log(f"搜索配置 {config_name} 缺少爬取账号", 'error')
-                return
+                return STATUS_FAILED, f"搜索配置 {config_name} 缺少爬取账号"
 
             weapon_list = spider_config.get('weapon_id') or []
             if not weapon_list:
                 self.log.write_log(f"搜索配置 {config_name} 未配置监控的饰品ID", 'error')
-                return
+                return STATUS_FAILED, f"搜索配置 {config_name} 未配置监控的饰品ID"
 
             spider_base_url = "http://127.0.0.1:9002"
             url = f"{spider_base_url}{endpoint}"
@@ -799,7 +946,7 @@ class TaskScheduler:
             }
 
             self.log.write_log(f"开始执行{task_desc}: 配置={config_name}, URL={url}", 'info')
-            response = requests.post(url, json=payload, timeout=600)
+            response = local_request('POST', url, json=payload, timeout=600)
 
             if response.status_code == 200:
                 try:
@@ -813,13 +960,17 @@ class TaskScheduler:
                     self.log.write_log(f"{task_desc}任务启动失败: 配置={config_name}, 消息={response_data.get('message', '')}", 'error')
             else:
                 self.log.write_log(f"{task_desc}HTTP错误: 配置={config_name}, 状态码={response.status_code}", 'error')
+            return _response_result(response)
 
-        except requests.exceptions.Timeout:
+        except requests.exceptions.Timeout as e:
             self.log.write_log(f"{task_desc}任务请求超时: 配置ID={search_config_id}", 'error')
+            return _request_error_result(e)
         except requests.exceptions.RequestException as e:
             self.log.write_log(f"{task_desc}任务请求失败: {str(e)}", 'error')
+            return _request_error_result(e)
         except Exception as e:
             self.log.write_log(f"{task_desc}任务处理失败: {str(e)}", 'error')
+            return STATUS_FAILED, str(e)
 
     def _execute_refresh_auth_task(self, task_info):
         """执行更新Steam认证任务"""
@@ -848,21 +999,22 @@ class TaskScheduler:
                     self.log.write_log(f"从配置ID {steam_config_id} 获取到 Steam ID: {steam_id}", 'info')
                 else:
                     self.log.write_log(f"未找到配置ID {steam_config_id} 对应的Steam ID", 'error')
-                    return
+                    return STATUS_FAILED, f"未找到配置ID {steam_config_id} 对应的Steam ID"
             except Exception as e:
                 self.log.write_log(f"查询Steam ID失败: {str(e)}", 'error')
-                return
+                return STATUS_FAILED, f"查询Steam ID失败: {str(e)}"
 
         if not steam_id:
             self.log.write_log(f"任务 {task_info['task_name']} 缺少 Steam ID", 'error')
-            return
+            return STATUS_FAILED, f"任务 {task_info['task_name']} 缺少 Steam ID"
 
         # 调用Steam认证刷新API
         spider_base_url = "http://127.0.0.1:9002"  # Spider服务地址
 
         try:
             self.log.write_log(f"开始更新Steam认证: {steam_id}", 'info')
-            response = requests.post(
+            response = local_request(
+                'POST',
                 f"{spider_base_url}/spiderApiV2/src/web_site/steam/units/settings/data_source/auth/refresh_auto",
                 json={'steam_id': steam_id},
                 timeout=120  # 2分钟超时
@@ -882,13 +1034,17 @@ class TaskScheduler:
                     self.log.write_log(f"Steam认证更新失败: {steam_id}, 原因: {message}", 'error')
             else:
                 self.log.write_log(f"Steam认证更新HTTP错误: {steam_id}, 状态码: {response.status_code}", 'error')
+            return _response_result(response)
 
-        except requests.exceptions.Timeout:
+        except requests.exceptions.Timeout as e:
             self.log.write_log(f"Steam认证更新请求超时: {steam_id}", 'error')
+            return _request_error_result(e)
         except requests.exceptions.RequestException as e:
             self.log.write_log(f"Steam认证更新请求失败: {steam_id}, 错误: {str(e)}", 'error')
+            return _request_error_result(e)
         except Exception as e:
             self.log.write_log(f"Steam认证更新异常: {steam_id}, 错误: {str(e)}", 'error')
+            return STATUS_FAILED, str(e)
 
     def _execute_stock_price_task(self, task_info):
         """执行独立更新任务：更新库存组件平台价格，对全部已配置 Steam 账号依次执行
@@ -911,11 +1067,11 @@ class TaskScheduler:
             success, result = db.select(query_sql)
         except Exception as e:
             self.log.write_log(f"更新平台价格：查询Steam账号失败: {str(e)}", 'error')
-            return
+            return STATUS_FAILED, f"查询Steam账号失败: {str(e)}"
 
         if not success or not result:
             self.log.write_log("更新平台价格：未找到任何已配置的Steam账号", 'warning')
-            return
+            return STATUS_FAILED, "未找到任何已配置的Steam账号"
 
         steam_ids = [row[0] for row in result if row[0]]
         self.log.write_log(f"更新平台价格：共 {len(steam_ids)} 个账号，数据来源={source}", 'info')
@@ -923,29 +1079,45 @@ class TaskScheduler:
         backend_base = "http://127.0.0.1:9001"  # 后端服务（自身）
         spider_base = "http://127.0.0.1:9002"   # Spider 服务
 
+        problems = []  # [(状态, 说明)]，只记未成功的
         for steam_id in steam_ids:
             try:
                 if source == 'csqaq':
                     url = f"{spider_base}/spiderApiV2/src/web_site/csqaq/units/QAQ_API/stock_components/updatePricesFromCsqaq"
-                    response = requests.post(url, json={'steam_id': steam_id}, timeout=600)
+                    response = local_request('POST', url, json={'steam_id': steam_id}, timeout=600)
+                    status, message = _response_result(response)
                     self.log.write_log(
-                        f"CSQAQ平台价格更新完成: {steam_id}, 状态 {response.status_code}, 响应: {response.text[:150]}",
-                        'info'
+                        f"CSQAQ平台价格更新结束: {steam_id}, 状态 {response.status_code}, 响应: {response.text[:150]}",
+                        'info' if status == STATUS_SUCCESS else 'error'
                     )
+                    if status != STATUS_SUCCESS:
+                        problems.append((status, f"{steam_id}: {message}"))
                 else:
                     for platform in ['yyyp', 'buff']:
                         url = f"{backend_base}/backENDV2/src/use_webside/stock_components/units/price/fillReferencePrice/{steam_id}/{platform}"
-                        response = requests.post(url, json={'force_update': True}, timeout=600)
+                        response = local_request('POST', url, json={'force_update': True}, timeout=600)
+                        status, message = _response_result(response)
                         self.log.write_log(
-                            f"数据库平台价格更新({platform})完成: {steam_id}, 状态 {response.status_code}",
-                            'info'
+                            f"数据库平台价格更新({platform})结束: {steam_id}, 状态 {response.status_code}",
+                            'info' if status == STATUS_SUCCESS else 'error'
                         )
-            except requests.exceptions.Timeout:
+                        if status != STATUS_SUCCESS:
+                            problems.append((status, f"{steam_id}({platform}): {message}"))
+            except requests.exceptions.Timeout as e:
                 self.log.write_log(f"平台价格更新超时: {steam_id}", 'error')
+                problems.append(_request_error_result(e))
             except requests.exceptions.RequestException as e:
                 self.log.write_log(f"平台价格更新请求失败: {steam_id}, 错误: {str(e)}", 'error')
+                problems.append(_request_error_result(e))
             except Exception as e:
                 self.log.write_log(f"平台价格更新异常: {steam_id}, 错误: {str(e)}", 'error')
+                problems.append((STATUS_FAILED, str(e)))
+
+        if not problems:
+            return STATUS_SUCCESS, ''
+        # 有明确失败就算失败；只有超时则结果未知
+        status = STATUS_FAILED if any(p[0] == STATUS_FAILED for p in problems) else STATUS_UNKNOWN
+        return status, '；'.join(p[1] for p in problems)
 
     def get_currently_executing_tasks(self):
         """获取正在执行的任务列表"""

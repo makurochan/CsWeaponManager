@@ -76,6 +76,7 @@ const qrSessionId = ref('')
 const qrStatus = ref('')           // waiting / expired
 const qrLoading = ref(false)
 let pollTimer = null
+let unmounted = false
 
 const errText = (e) => e.response?.data?.msg || e.message
 
@@ -172,6 +173,7 @@ const generateQr = async () => {
 
 const schedulePoll = (delay) => {
   stopPolling()
+  if (unmounted) return
   pollTimer = setTimeout(pollQr, delay)
 }
 
@@ -200,7 +202,10 @@ const reset = () => {
   logging.value = false
 }
 
-onBeforeUnmount(stopPolling)
+onBeforeUnmount(() => {
+  unmounted = true
+  stopPolling()
+})
 </script>
 
 <style scoped>

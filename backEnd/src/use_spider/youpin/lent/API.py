@@ -15,6 +15,7 @@ lent_spider_blueprint = Blueprint('lent_spider', __name__)
 lent_spider_blueprint.route('/lent/selectApexTime/<steamId>',   methods=['GET'])(LentQuery.select_apex_time)
 lent_spider_blueprint.route('/lent/getCount/<steamId>',         methods=['GET'])(LentQuery.get_count)
 lent_spider_blueprint.route('/lent/getNowLentingList',          methods=['GET'])(LentQuery.get_now_lenting_list)
+lent_spider_blueprint.route('/lent/getNowLentingList/<data_user>', methods=['GET'])(LentQuery.get_now_lenting_list)
 lent_spider_blueprint.route('/lent/getTimeOutLent',             methods=['GET'])(LentQuery.get_time_out_lent)
 lent_spider_blueprint.route('/lent/getBuyoutLentList/<steamId>',methods=['GET'])(LentQuery.get_buyout_lent_list)
 

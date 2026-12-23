@@ -3,10 +3,38 @@
 迁移自 src/config/config_v1.py
 提供配置的增删改查功能，供各平台（youpin/buff/csfloat）及爬虫任务使用
 """
+import json
 from flask import jsonify, request
 from src.units.log import Log
 from src.units.execution_db import DatabaseManager
 from src.db_manager.index.model.auto_search_weapon import AutoSearchWeaponModel
+from src.use_webside.settings.data_source.units.data_source_ops import mask_config, mask_secret
+
+# 登录密码 / 会话密钥（user）和数据库连接（database）只能走各自的专用接口，通用接口一律不可读写
+PROTECTED_KEY1 = ('user', 'database')
+# 通用接口只允许增删改搜索任务类配置（及 Spider 写入的搜索进度）；各平台凭据走「数据来源」接口
+WRITABLE_KEY1_PREFIXES = ('spider_', 'search_pendant_progress')
+
+
+def _is_writable(key1):
+    return str(key1 or '').startswith(WRITABLE_KEY1_PREFIXES)
+
+
+def mask_config_value(key1, value):
+    """列表接口返回前对凭据打码；搜索任务配置不含凭据，且前端会原样存回，保持不变"""
+    if _is_writable(key1) or not isinstance(value, str) or not value:
+        return value
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return mask_secret(value)
+    if isinstance(parsed, dict):
+        return json.dumps(mask_config(parsed), ensure_ascii=False)
+    return mask_secret(value)
+
+
+def _forbidden():
+    return jsonify({'success': False, 'message': '该配置不允许通过此接口访问'}), 403
 
 
 class SearchConfig:
@@ -19,6 +47,8 @@ class SearchConfig:
         返回: [[value]] 格式（兼容 Spider 端 ConfigAPI.get_value 解析）
         已暂停的数据源（status='0'）不返回，避免调度继续使用失效账号
         """
+        if key1 in PROTECTED_KEY1:
+            return _forbidden()
         try:
             # 参数化查询：key1/key2 来自 URL 路径，拼进 SQL 可导出整张 config 表（含各平台凭据）
             try:
@@ -51,6 +81,9 @@ class SearchConfig:
                     'success': False,
                     'message': '缺少必要参数'
                 }), 400
+
+            if not _is_writable(key1):
+                return _forbidden()
 
             db = DatabaseManager()
             existing = db.execute_query(
@@ -113,12 +146,14 @@ class SearchConfig:
                 }), 400
 
             db = DatabaseManager()
-            existing = db.execute_query("SELECT dataID FROM config WHERE dataID = ?", (config_id,))
+            existing = db.execute_query("SELECT key1 FROM config WHERE dataID = ?", (config_id,))
             if not existing:
                 return jsonify({
                     'success': False,
                     'message': '配置不存在或已被删除'
                 }), 404
+            if not (_is_writable(existing[0][0]) and _is_writable(key1)):
+                return _forbidden()
 
             db.execute_update(
                 "UPDATE config SET dataName = ?, key1 = ?, key2 = ?, value = ? WHERE dataID = ?",
@@ -163,6 +198,9 @@ class SearchConfig:
                     'message': '至少需要提供 key1 或 key2 参数'
                 }), 400
 
+            where_conditions.append(f"key1 NOT IN ({', '.join('?' * len(PROTECTED_KEY1))})")
+            params.extend(PROTECTED_KEY1)
+
             where_clause = ' AND '.join(where_conditions)
             sql = f"""
                 SELECT dataID, dataName, key1, key2, value, status, steamID,
@@ -181,7 +219,7 @@ class SearchConfig:
                         'dataName': row[1],
                         'key1': row[2],
                         'key2': row[3],
-                        'value': row[4],
+                        'value': mask_config_value(row[2], row[4]),
                         'status': row[5],
                         'steamID': row[6],
                         'updated_at': row[7]
@@ -206,6 +244,10 @@ class SearchConfig:
         路径参数: config_id (int)
         """
         try:
+            existing = DatabaseManager().execute_query("SELECT key1 FROM config WHERE dataID = ?", (config_id,))
+            if existing and not _is_writable(existing[0][0]):
+                return _forbidden()
+
             try:
                 db = DatabaseManager()
                 table_name = AutoSearchWeaponModel.get_table_name()

@@ -9,6 +9,7 @@ import requests
 import json
 import time
 from flask import jsonify, request, Response, stream_with_context, send_file
+from src.version import CURRENT_VERSION
 
 # GitHub 仓库配置
 GITHUB_REPO = 'henntaidesu/CsWeaponManager'
@@ -204,7 +205,6 @@ class VersionUpdateData:
     def get_current_version():
         """获取当前版本号"""
         try:
-            from backEnd import CURRENT_VERSION
             return jsonify({'success': True, 'data': {'version': CURRENT_VERSION}})
         except Exception as e:
             return jsonify({'success': False, 'error': str(e)}), 500
@@ -213,7 +213,6 @@ class VersionUpdateData:
     def check_update():
         """通过 GitHub Releases 检查是否有新版本"""
         try:
-            from backEnd import CURRENT_VERSION
             current_version = CURRENT_VERSION
 
             headers = {'Accept': 'application/vnd.github.v3+json'}

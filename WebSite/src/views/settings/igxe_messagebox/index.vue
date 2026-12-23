@@ -6,7 +6,7 @@
           <div class="flex flex-wrap gap-4 items-center">
             <el-input
               v-model="searchText"
-              placeholder="搜索消息标题、内容、关联单号...（仅本页过滤）"
+              placeholder="搜索消息标题、内容、关联单号...（仅筛选当前页）"
               prefix-icon="Search"
               class="search-input"
               @clear="handleClearSearch"
@@ -40,6 +40,7 @@
               class="date-picker"
               clearable
             />
+            <span style="color: var(--text-secondary); font-size: 12px;">搜索、分类和时间仅筛选当前页，不会查找其他页的消息</span>
           </div>
           <div class="flex flex-wrap gap-4 items-center" style="margin-top: 12px;">
             <el-select

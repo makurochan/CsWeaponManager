@@ -610,7 +610,13 @@ export function useVersionUpdate() {
     Promise.all([checkBackendRunning(), checkSpiderRunning()]).then(([backendOk, spiderOk]) => {
       if (backendOk && spiderOk) {
         finishPolling()
-        ElMessage.success(kind === 'restart' ? '系统重启成功' : '系统更新成功')
+        if (kind === 'restart') {
+          ElMessage.success('系统重启成功')
+        } else {
+          // 前端资源也换了新版本，必须刷新，否则旧页面加载不到新的页面文件
+          ElMessage.success('系统更新成功，正在刷新页面...')
+          setTimeout(() => window.location.reload(), 1500)
+        }
         return
       }
       pollTimer = setTimeout(() => pollUntilServicesReady(kind, startTime), POLL_INTERVAL_MS)

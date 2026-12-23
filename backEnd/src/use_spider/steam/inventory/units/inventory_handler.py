@@ -8,66 +8,53 @@ from flask import jsonify, request
 from src.db_manager.steam.model.steam_inventory import SteamInventoryModel
 from src.db_manager.index.model.weapon_classID import WeaponClassIDModel
 from src.db_manager.index.model.buy import BuyModel
+from src.use_spider.cost_price import get_auto_price, get_cost_price
 
 
-def _get_auto_price(item_name):
-    if not item_name:
-        return None
-    for keyword in ['赛季奖牌', '奖牌', '勋章', '徽章', '布章', '硬币']:
-        if keyword in item_name:
-            return 0
-    if '库存存储组件' in item_name:
-        return 14
-    return None
+def _parse_accessory_names(item_data):
+    """取出单件物品的印花名称列表和挂件名称；没有或解析不了时对应为 None"""
+    stickers = pendant = None
+    try:
+        parsed = json.loads(item_data.get('sticker') or 'null')
+        if isinstance(parsed, list):
+            stickers = parsed
+    except (TypeError, ValueError):
+        pass
+    pendant_info = item_data.get('pendant')
+    try:
+        pendant = json.loads(pendant_info) if isinstance(pendant_info, str) else pendant_info
+    except ValueError:
+        pass
+    return stickers, pendant if isinstance(pendant, str) else None
 
 
-def _get_price_from_buy_table(item_name, weapon_float=None, order_time=None, steam_hash_name=None):
+def _load_accessory_hash_names(items):
+    """一次性查出所有印花 / 挂件的 steam_hash_name，返回 {Steam 中文市场名: steam_hash_name}"""
+    names = set()
+    for item in items:
+        stickers, pendant = _parse_accessory_names(item)
+        names.update(f'印花 | {name}' for name in stickers or [] if isinstance(name, str))
+        if pendant:
+            names.add(f'挂件 | {pendant}')
+
     from src.db_manager.database import DatabaseManager
     db = DatabaseManager()
-    if not steam_hash_name:
-        return None
-    if weapon_float:
-        result = db.execute_query("SELECT price FROM buy WHERE steam_hash_name = ? AND weapon_float = ? LIMIT 1", (steam_hash_name, weapon_float))
-        if result:
-            return result[0][0]
-    if order_time:
-        try:
-            from datetime import datetime, timedelta
-            order_dt = None
-            if isinstance(order_time, str):
-                for fmt in ['%Y-%m-%d %H:%M:%S', '%Y-%m-%d', '%Y/%m/%d %H:%M:%S', '%Y/%m/%d']:
-                    try:
-                        order_dt = datetime.strptime(order_time, fmt)
-                        break
-                    except ValueError:
-                        pass
-                if not order_dt:
-                    try:
-                        order_dt = datetime.fromtimestamp(float(order_time))
-                    except Exception:
-                        pass
-            elif isinstance(order_time, (int, float)):
-                order_dt = datetime.fromtimestamp(order_time)
-            else:
-                order_dt = order_time
-            if order_dt:
-                start_time = (order_dt - timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
-                end_time = (order_dt + timedelta(hours=24)).strftime('%Y-%m-%d %H:%M:%S')
-                avg_result = db.execute_query("SELECT AVG(CAST(price AS REAL)) FROM buy WHERE steam_hash_name = ? AND order_time >= ? AND order_time <= ?", (steam_hash_name, start_time, end_time))
-                if avg_result and avg_result[0][0] is not None:
-                    return round(avg_result[0][0], 2)
-                if not weapon_float:
-                    return None
-        except Exception as e:
-            print(f"时间范围查询价格失败: {e}")
-    latest = db.execute_query("SELECT price FROM buy WHERE steam_hash_name = ? ORDER BY order_time DESC LIMIT 1", (steam_hash_name,))
-    if latest:
-        return latest[0][0]
-    return None
+    names = sorted(names)
+    hash_names = {}
+    for start in range(0, len(names), 500):
+        chunk = names[start:start + 500]
+        placeholders = ','.join(['?'] * len(chunk))
+        rows = db.execute_query(
+            f"SELECT market_listing_item_name, steam_hash_name FROM {WeaponClassIDModel.get_table_name()} "
+            f"WHERE market_listing_item_name IN ({placeholders}) ORDER BY steam_hash_name",
+            tuple(chunk))
+        for market_name, steam_hash_name in rows:
+            hash_names.setdefault(market_name, steam_hash_name)
+    return hash_names
 
 
-def _build_inventory_record(item_data, steam_id=None):
-    """从请求数据构建 SteamInventoryModel 实例"""
+def _build_inventory_record(item_data, accessory_hash_names, steam_id=None):
+    """从请求数据构建 SteamInventoryModel 实例；accessory_hash_names 见 _load_accessory_hash_names"""
     record = SteamInventoryModel()
     record.assetid = item_data.get('assetid')
     record.instanceid = item_data.get('instanceid')
@@ -105,32 +92,20 @@ def _build_inventory_record(item_data, steam_id=None):
     remake = item_data.get('remake')
     record.remark = remake if remake else item_data.get('trade_lock_info') or None
 
-    # 处理印花
-    sticker_info = item_data.get('sticker')
-    if sticker_info:
-        try:
-            sticker_list = json.loads(sticker_info)
-            sticker_with_hash = []
-            for name in sticker_list:
-                recs = WeaponClassIDModel.find_all(where="[market_listing_item_name] LIKE ? AND [weapon_type] != ?", params=(f'%{name}%', '印花板'))
-                sticker_with_hash.append({'name': name, 'steam_hash_name': recs[0].steam_hash_name if recs else None})
-            record.sticker = json.dumps(sticker_with_hash, ensure_ascii=False)
-        except Exception:
-            record.sticker = sticker_info
+    # 处理印花、挂件：解析不了的原样保存
+    stickers, pendant = _parse_accessory_names(item_data)
+    if stickers:
+        record.sticker = json.dumps(
+            [{'name': name, 'steam_hash_name': accessory_hash_names.get(f'印花 | {name}')} for name in stickers],
+            ensure_ascii=False)
     else:
-        record.sticker = None
-
-    # 处理挂件
-    pendant_info = item_data.get('pendant')
-    if pendant_info:
-        try:
-            pendant_name = json.loads(pendant_info) if isinstance(pendant_info, str) else pendant_info
-            recs = WeaponClassIDModel.find_all(where="[market_listing_item_name] LIKE ?", params=(f'%{pendant_name}%',))
-            record.pendant = json.dumps({'name': pendant_name, 'steam_hash_name': recs[0].steam_hash_name if recs else None}, ensure_ascii=False)
-        except Exception:
-            record.pendant = pendant_info
+        record.sticker = item_data.get('sticker') or None
+    if pendant:
+        record.pendant = json.dumps(
+            {'name': pendant, 'steam_hash_name': accessory_hash_names.get(f'挂件 | {pendant}')},
+            ensure_ascii=False)
     else:
-        record.pendant = None
+        record.pendant = item_data.get('pendant') or None
 
     return record, weapon_float
 
@@ -145,17 +120,17 @@ class InventoryHandler:
             if not data:
                 return jsonify({'success': False, 'error': '无效的JSON数据'}), 400
 
-            record, weapon_float = _build_inventory_record(data)
+            record, weapon_float = _build_inventory_record(data, _load_accessory_hash_names([data]))
             buy_price = data.get('buy_price')
             order_time = data.get('order_time')
             steam_hash_name = record.steam_hash_name
 
             if buy_price is None or buy_price in ('', 'None'):
-                auto_price = _get_auto_price(record.item_name)
+                auto_price = get_auto_price(record.item_name)
                 if auto_price is not None:
                     buy_price = auto_price
                 else:
-                    buy_price = _get_price_from_buy_table(record.item_name, weapon_float, order_time, steam_hash_name)
+                    buy_price = get_cost_price(steam_hash_name, record.data_user, weapon_float, order_time)
 
             record.buy_price = buy_price
             record.if_inventory = '1'
@@ -213,7 +188,11 @@ class InventoryHandler:
 
     @staticmethod
     def insert_inventory_batch():
-        """批量插入/更新 Steam 库存数据"""
+        """
+        批量插入/更新 Steam 库存数据
+        请求体: {steamId, items, complete?}；complete=false 表示 items 不是完整库存，
+        此时只写入，不把未出现的物品标记为已移出。缺省视为完整
+        """
         try:
             data = request.get_json()
             if not data:
@@ -226,22 +205,24 @@ class InventoryHandler:
 
             new_assetids = [item.get('assetid') for item in items if item.get('assetid')]
             removed_count = 0
-            if new_assetids:
-                from src.db_manager.database import DatabaseManager
-                db = DatabaseManager()
-                placeholders = ','.join(['?' for _ in new_assetids])
-                mark_removed_sql = f"UPDATE {SteamInventoryModel.get_table_name()} SET if_inventory = '0' WHERE data_user = ? AND if_inventory = '1' AND assetid NOT IN ({placeholders})"
-                removed_count = db.execute_update(mark_removed_sql, tuple([steam_id] + new_assetids))
-
             success_count = update_count = insert_count = fail_count = 0
             price_filled_count = price_not_filled_count = 0
             failed_items = []
 
+            # 事务期间持有 SQLite 写锁，名称查询放到事务外一次做完
+            accessory_hash_names = _load_accessory_hash_names(items)
+
             from src.db_manager.database import DatabaseManager
-            with DatabaseManager().transaction():
+            db = DatabaseManager()
+            with db.transaction():
+                if new_assetids and data.get('complete') is not False:
+                    placeholders = ','.join(['?' for _ in new_assetids])
+                    mark_removed_sql = f"UPDATE {SteamInventoryModel.get_table_name()} SET if_inventory = '0' WHERE data_user = ? AND if_inventory = '1' AND assetid NOT IN ({placeholders})"
+                    removed_count = db.execute_update(mark_removed_sql, tuple([steam_id] + new_assetids))
+
                 for item_data in items:
                     try:
-                        record, weapon_float = _build_inventory_record(item_data, steam_id)
+                        record, weapon_float = _build_inventory_record(item_data, accessory_hash_names, steam_id)
                         assetid = item_data.get('assetid')
                         existing_record = SteamInventoryModel.find_by_assetid(assetid)
 
@@ -254,12 +235,12 @@ class InventoryHandler:
                             if existing_record and existing_record.buy_price:
                                 buy_price = existing_record.buy_price
                             else:
-                                auto_price = _get_auto_price(record.item_name)
+                                auto_price = get_auto_price(record.item_name)
                                 if auto_price is not None:
                                     buy_price = auto_price
                                     price_auto_filled = True
                                 else:
-                                    buy_price_from_db = _get_price_from_buy_table(record.item_name, weapon_float, order_time, steam_hash_name)
+                                    buy_price_from_db = get_cost_price(steam_hash_name, steam_id, weapon_float, order_time)
                                     if buy_price_from_db is not None:
                                         buy_price = buy_price_from_db
                                         price_auto_filled = True
@@ -272,8 +253,6 @@ class InventoryHandler:
                         record.if_inventory = '1'
 
                         if existing_record:
-                            from src.db_manager.database import DatabaseManager
-                            db = DatabaseManager()
                             update_sql = f"UPDATE {SteamInventoryModel.get_table_name()} SET instanceid=?, classid=?, item_name=?, weapon_name=?, float_range=?, weapon_type=?, weapon_float=?, remark=?, data_user=?, buy_price=?, steam_hash_name=?, rename=?, sticker=?, pendant=?, if_inventory='1' WHERE assetid=?"
                             affected = db.execute_update(update_sql, (record.instanceid, record.classid, record.item_name, record.weapon_name, record.float_range, record.weapon_type, record.weapon_float, record.remark, steam_id, record.buy_price, record.steam_hash_name, record.rename, record.sticker, record.pendant, assetid))
                             if affected > 0:
@@ -288,8 +267,6 @@ class InventoryHandler:
                                 success_count += 1
                                 insert_count += 1
                                 if item_data.get('classid') == '3604678661':
-                                    from src.db_manager.database import DatabaseManager
-                                    db = DatabaseManager()
                                     db.execute_update(f"UPDATE {SteamInventoryModel.get_table_name()} SET item_name=?, weapon_float=? WHERE assetid=?", (record.item_name, record.weapon_float, assetid))
                             else:
                                 fail_count += 1
@@ -339,25 +316,31 @@ class InventoryHandler:
             if not buy_id:
                 return jsonify({'success': False, 'error': 'ID不能为空'}), 400
 
-            # 检查是否已存在
-            existing = BuyModel.find_by_primary_key(buy_id)
-            if existing:
+            # 检查是否已存在（前端约定游戏内购买的来源为 ING）
+            if BuyModel.find_all("ID = ? AND [from] = 'ING'", (buy_id,)):
                 return jsonify({'success': True, 'message': '记录已存在，跳过插入'}), 200
+
+            # Spider 的价格表没有收录该物品时传 999 占位，不能当成真实价格入库
+            price = data.get('price')
+            if price == 999:
+                price = None
 
             record = BuyModel()
             record.ID = buy_id
             record.weapon_name = data.get('weapon_name', '')
             record.weapon_type = data.get('weapon_type', '')
             record.item_name = data.get('item_name', '')
+            record.steam_hash_name = data.get('steam_hash_name')
             record.weapon_float = data.get('weapon_float')
             record.float_range = data.get('float_range', '')
-            record.price = data.get('price')
+            record.price = price
             record.order_time = data.get('order_time')
             record.steam_id = data.get('steam_id', '')
             record.data_user = data.get('data_user', '')
             record.status = data.get('status', '游戏内购买')
-            record.data_from = 'steam'
-            record.save()
+            setattr(record, 'from', 'ING')
+            if not record.save():
+                return jsonify({'success': False, 'error': '数据插入失败'}), 500
 
             return jsonify({'success': True, 'message': '插入成功'}), 200
         except Exception as e:

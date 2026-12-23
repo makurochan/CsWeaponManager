@@ -1,6 +1,6 @@
 import { ref, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { ElMessage } from 'element-plus'
-import * as echarts from 'echarts'
+import * as echarts from '@/utils/echarts'
 import { apiUrls } from '@/config/api.js'
 
 export function useCSQAQMarketIndex() {

@@ -174,12 +174,13 @@ def clear_session_cookie(response):
 # ---------------------------------------------------------------- 9003 入口校验
 
 # 不需要登录就能访问的接口（登录页本身要用到的，以及更新重启时的健康检查）
-_PUBLIC_API_SUFFIXES = (
-    '/system_settings/units/login/getSettings',
-    '/system_settings/units/login/verify',
-    '/system_settings/units/login/logout',
-    '/backENDV2/health',
-)
+# 必须是完整路径并精确匹配：用后缀匹配时，在任意接口后面拼上这些后缀就能绕过登录
+_PUBLIC_API_PATHS = frozenset((
+    'backENDV2/src/use_webside/settings/system_settings/units/login/getSettings',
+    'backENDV2/src/use_webside/settings/system_settings/units/login/verify',
+    'backENDV2/src/use_webside/settings/system_settings/units/login/logout',
+    'backENDV2/health',
+))
 _PUBLIC_SPIDER_PATHS = ('health',)
 
 
@@ -191,7 +192,7 @@ def check_web_request(request, kind, path):
     if is_cross_site(request):
         return '拒绝访问：不允许跨站请求', 403
 
-    is_public = (kind == 'api' and path.endswith(_PUBLIC_API_SUFFIXES)) or \
+    is_public = (kind == 'api' and path.strip('/') in _PUBLIC_API_PATHS) or \
                 (kind == 'spider' and path.strip('/') in _PUBLIC_SPIDER_PATHS)
     local = is_loopback_addr(request.remote_addr) and is_loopback_host(request.host)
 

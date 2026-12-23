@@ -1,4 +1,4 @@
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import axios from 'axios'
 import { apiUrls } from '@/config/api.js'
@@ -14,6 +14,23 @@ export function useSystemSettings() {
   // 服务器上当前是否已开启登录（已开启时修改安全设置需要输入当前密码）
   const loginEnabledOnServer = ref(false)
 
+  // 服务器上已保存的开关和用户名，用来提示有没有未保存的改动
+  const savedSettings = ref(null)
+  const hasUnsavedChanges = computed(() => {
+    const saved = savedSettings.value
+    const current = basicSettings.value
+    return !!saved && (
+      current.enableLogin !== saved.enableLogin ||
+      current.allowExternalAccess !== saved.allowExternalAccess ||
+      current.username !== saved.username ||
+      !!current.password
+    )
+  })
+  const markSaved = () => {
+    const { enableLogin, allowExternalAccess, username } = basicSettings.value
+    savedSettings.value = { enableLogin, allowExternalAccess, username }
+  }
+
   const loadSettings = async () => {
     try {
       const response = await axios.get(apiUrls.loginSettings())
@@ -27,6 +44,7 @@ export function useSystemSettings() {
           allowExternalAccess: response.data.data.allowExternalAccess || false
         }
         loginEnabledOnServer.value = !!response.data.data.enableLogin
+        markSaved()
       } else {
         ElMessage.error(response.data.message || '加载设置失败')
       }
@@ -38,9 +56,9 @@ export function useSystemSettings() {
 
   const handleLoginToggle = (value) => {
     if (value) {
-      ElMessage.info('已开启登录验证，请设置用户名和密码')
+      ElMessage.info('请设置用户名和密码，点击「保存设置」后登录验证才会开启')
     } else {
-      ElMessage.warning('已关闭登录验证，系统将无需登录即可访问')
+      ElMessage.warning('点击「保存设置」后将关闭登录验证，届时无需登录即可访问')
     }
   }
 
@@ -55,12 +73,12 @@ export function useSystemSettings() {
           type: 'warning'
         }
       ).then(() => {
-        ElMessage.success('已开启外网访问')
+        ElMessage.info('点击「保存设置」并重启系统后，外网访问才会开启')
       }).catch(() => {
         basicSettings.value.allowExternalAccess = false
       })
     } else {
-      ElMessage.info('已关闭外网访问，仅允许局域网访问')
+      ElMessage.info('点击「保存设置」并重启系统后，将只允许本机访问（局域网也无法访问）')
     }
   }
 
@@ -92,6 +110,7 @@ export function useSystemSettings() {
         basicSettings.value.password = ''
         basicSettings.value.currentPassword = ''
         loginEnabledOnServer.value = !!basicSettings.value.enableLogin
+        markSaved()
       } else {
         ElMessage.error(response.data.message || '保存设置失败')
       }
@@ -119,6 +138,7 @@ export function useSystemSettings() {
   return {
     basicSettings,
     loginEnabledOnServer,
+    hasUnsavedChanges,
     saveSettings,
     resetForm,
     handleLoginToggle,

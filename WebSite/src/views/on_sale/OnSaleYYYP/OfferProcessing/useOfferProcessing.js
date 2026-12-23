@@ -87,13 +87,16 @@ export default {
         return { success: true, count: 0 }
       }
 
+      const steamId = props.steamId
       try {
         const response = await axios.post(apiUrls.yyypGetMySellOrders(), {
-          steamId: props.steamId,
+          steamId,
           code: '1',
           subCode: '1-4',  // 获取待确认报价
           whetherDark: true
         })
+        // 已切换账号，旧账号的报价不能覆盖到新账号下
+        if (steamId !== props.steamId) return { success: true, count: 0 }
 
         if (response.data && response.data.success) {
           // 转换报价订单数据格式
@@ -151,13 +154,16 @@ export default {
         return { success: true, count: 0 }
       }
 
+      const steamId = props.steamId
       try {
         const response = await axios.post(apiUrls.yyypGetMyBuyOrders(), {
-          steamId: props.steamId,
+          steamId,
           code: '2',
           subCode: '2-1',  // 获取全部收货订单
           whetherDark: true
         })
+        // 已切换账号，旧账号的报价不能覆盖到新账号下
+        if (steamId !== props.steamId) return { success: true, count: 0 }
 
         if (response.data && response.data.success) {
           // 转换报价订单数据格式
@@ -321,16 +327,24 @@ export default {
       }
     }
 
+    let batchRunning = false  // 同一时间只允许一个批量处理
+
     // 批量处理我出售的报价
     const handleBatchProcessSell = async () => {
+      if (batchRunning) return
       if (sellOrders.value.length === 0) {
         ElMessage.warning('没有待处理的出售报价')
         return
       }
 
+      // 确认框里的这批报价和账号就是最终处理的，执行中列表刷新或切换账号都不影响
+      const orders = [...sellOrders.value]
+      const steamId = props.steamId
+      batchRunning = true
+
       try {
         await ElMessageBox.confirm(
-          `确定要按页面顺序批量处理 ${sellOrders.value.length} 个出售报价吗？`,
+          `确定要按页面顺序批量处理 ${orders.length} 个出售报价吗？`,
           '批量处理确认',
           {
             confirmButtonText: '确定',
@@ -342,7 +356,7 @@ export default {
         loading.value = true
         let successCount = 0
         let failCount = 0
-        const totalCount = sellOrders.value.length
+        const totalCount = orders.length
 
 
         // 清空之前的处理状态
@@ -358,8 +372,8 @@ export default {
         })
 
         // 按页面顺序逐条处理
-        for (let index = 0; index < sellOrders.value.length; index++) {
-          const item = sellOrders.value[index]
+        for (let index = 0; index < orders.length; index++) {
+          const item = orders[index]
           const currentNum = index + 1
 
           // 找到第一个可操作的按钮（通常是"确认"或"接受"按钮）
@@ -385,7 +399,7 @@ export default {
               })
 
               const response = await axios.post(apiUrls.yyypProcessOfferButton(), {
-                steamId: props.steamId,
+                steamId,
                 action: confirmButton.action,
                 offerId: confirmButton.offer_id,
                 orderNo: confirmButton.order_no,
@@ -484,7 +498,7 @@ export default {
           }
 
           // 每处理一条后暂停500ms，避免请求过快
-          if (index < sellOrders.value.length - 1) {
+          if (index < orders.length - 1) {
             await new Promise(resolve => setTimeout(resolve, 500))
           }
         }
@@ -518,19 +532,27 @@ export default {
           ElMessage.error('批量处理失败: ' + error.message)
         }
         loading.value = false
+      } finally {
+        batchRunning = false
       }
     }
 
     // 批量处理我收货的报价
     const handleBatchProcessBuy = async () => {
+      if (batchRunning) return
       if (buyOrders.value.length === 0) {
         ElMessage.warning('没有待处理的收货报价')
         return
       }
 
+      // 确认框里的这批报价和账号就是最终处理的，执行中列表刷新或切换账号都不影响
+      const orders = [...buyOrders.value]
+      const steamId = props.steamId
+      batchRunning = true
+
       try {
         await ElMessageBox.confirm(
-          `确定要按页面顺序批量处理 ${buyOrders.value.length} 个收货报价吗？`,
+          `确定要按页面顺序批量处理 ${orders.length} 个收货报价吗？`,
           '批量处理确认',
           {
             confirmButtonText: '确定',
@@ -542,7 +564,7 @@ export default {
         loading.value = true
         let successCount = 0
         let failCount = 0
-        const totalCount = buyOrders.value.length
+        const totalCount = orders.length
 
 
         // 显示开始处理的通知
@@ -555,8 +577,8 @@ export default {
         })
 
         // 按页面顺序逐条处理
-        for (let index = 0; index < buyOrders.value.length; index++) {
-          const item = buyOrders.value[index]
+        for (let index = 0; index < orders.length; index++) {
+          const item = orders[index]
           const currentNum = index + 1
 
           // 找到第一个可操作的按钮（通常是"确认"或"接受"按钮）
@@ -582,7 +604,7 @@ export default {
               })
 
               const response = await axios.post(apiUrls.yyypProcessOfferButton(), {
-                steamId: props.steamId,
+                steamId,
                 action: confirmButton.action,
                 offerId: confirmButton.offer_id,
                 orderNo: confirmButton.order_no,
@@ -679,7 +701,7 @@ export default {
           }
 
           // 每处理一条后暂停500ms，避免请求过快
-          if (index < buyOrders.value.length - 1) {
+          if (index < orders.length - 1) {
             await new Promise(resolve => setTimeout(resolve, 500))
           }
         }
@@ -713,6 +735,8 @@ export default {
           ElMessage.error('批量处理失败: ' + error.message)
         }
         loading.value = false
+      } finally {
+        batchRunning = false
       }
     }
 

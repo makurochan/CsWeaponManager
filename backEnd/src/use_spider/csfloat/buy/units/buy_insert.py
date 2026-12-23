@@ -3,24 +3,12 @@ CSFloat buy 写入模块
 提供 Spider 所需的购买记录插入、状态更新与数据清理接口
 """
 import json
-import sys
-from pathlib import Path
 from flask import jsonify, request
 from src.db_manager.csfloat.model import CsFloatBuyModel
 from src.db_manager.index.model.buy import BuyModel
 from src.use_webside.pnl.units.pnl_engine import delete_trades_with_pairings
 from src.db_manager.index.model.weapon_classID import WeaponClassIDModel
-
-# 导入状态映射模块
-spider_path = Path(__file__).parent.parent.parent.parent.parent.parent / "Spider" / "src"
-if str(spider_path) not in sys.path:
-    sys.path.insert(0, str(spider_path))
-
-try:
-    from model.csfloat_state import get_status_mapping
-except ImportError:
-    def get_status_mapping(csfloat_state):
-        return {"status": csfloat_state, "status_sub": None}
+from src.use_spider.csfloat.state import get_status_mapping
 
 
 class BuyInsert:
@@ -94,7 +82,24 @@ class BuyInsert:
                 return jsonify({"success": False, "error": "缺少 trade_id"}), 400
 
             original_state = data.get("state")
-            status_mapping = get_status_mapping(original_state)
+            status_mapping = get_status_mapping(original_state, data.get("state_sub"))
+
+            # 增量同步会重推已有订单：两张表都有时只更新状态，保留首次入库时的汇率和人民币价格
+            existing = CsFloatBuyModel.find_by_id(ID=trade_id)
+            main_records = BuyModel.find_all("ID = ? AND \"from\" = 'csfloat'", (trade_id,))
+            if existing and main_records:
+                if not status_mapping["status"]:
+                    return jsonify({"success": False, "error": "缺少 state"}), 400
+                existing.state = status_mapping["status"]
+                existing.state_sub = status_mapping["status_sub"]
+                saved = existing.save()
+                for record in main_records:
+                    record.status = status_mapping["status"]
+                    record.status_sub = status_mapping["status_sub"]
+                    saved = record.save() and saved
+                if not saved:
+                    return jsonify({"success": False, "error": "更新订单状态失败"}), 500
+                return jsonify({"success": True, "message": "订单已存在，已更新状态"}), 200
 
             csfloat_record = CsFloatBuyModel()
             csfloat_record.ID = trade_id
@@ -162,10 +167,12 @@ class BuyInsert:
             if not trade_id:
                 return jsonify({"success": False, "error": "缺少 trade_id"}), 400
 
-            status_mapping = get_status_mapping(original_state)
+            if not original_state:
+                return jsonify({"success": False, "error": "缺少 state"}), 400
+
+            status_mapping = get_status_mapping(original_state, state_sub)
             state = status_mapping["status"]
-            if not state_sub:
-                state_sub = status_mapping["status_sub"]
+            state_sub = status_mapping["status_sub"]
 
             record = CsFloatBuyModel.find_by_id(ID=trade_id)
             if record:
@@ -173,7 +180,7 @@ class BuyInsert:
                 record.state_sub = state_sub
                 record.save()
 
-            buy_record = BuyModel.find_by_id(ID=trade_id)
+            buy_record = BuyModel.find_by_id(ID=trade_id, **{'from': 'csfloat'})
             if buy_record:
                 buy_record.status = state
                 buy_record.status_sub = state_sub

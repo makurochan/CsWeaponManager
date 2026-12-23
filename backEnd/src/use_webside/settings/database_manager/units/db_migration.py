@@ -17,7 +17,7 @@ import os
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 
 from flask import request, jsonify
@@ -504,10 +504,23 @@ def _verify_target_rows(dm, stats):
     return mismatched
 
 
-def _purge_local_sqlite(db_path):
+def _restore_bootstrap_rows(dm, bootstrap):
+    """
+    迁移到 SQLite 时 config 表会整表换成 MySQL 里的那份，其中的数据库引导配置是当初迁出前的旧值。
+    这里换回迁移前本地保存的引导配置（db_type 仍为 mysql），全部成功后才由调用方改成 sqlite。
+    """
+    dm.execute_update("DELETE FROM config WHERE key1 = ?", ('database',))
+    for key2, value in bootstrap.items():
+        dm.execute_update(
+            "INSERT INTO config (dataName, key1, key2, value, status) VALUES (?, ?, ?, ?, ?)",
+            ('数据库配置', 'database', key2, value, '1'))
+
+
+def _purge_local_sqlite(db_path, migrated_tables):
     """
     迁移到 MySQL 成功后清空本地 SQLite：只保留 config 表（数据库引导配置所在），
-    其余表的数据全部删除，并回收磁盘空间。
+    已迁移的表（migrated_tables）数据全部删除，并回收磁盘空间。
+    没有参与迁移的表（如按需创建的 CSQAQ 价格历史分表）保留，它们在 MySQL 里没有副本。
     返回 (被清空的表名列表, 释放前后的文件大小)。
     """
     import sqlite3
@@ -520,7 +533,7 @@ def _purge_local_sqlite(db_path):
         cursor.execute("SELECT name FROM sqlite_master WHERE type='table' "
                        "AND name NOT LIKE 'sqlite_%'")
         for (name,) in cursor.fetchall():
-            if name in _SQLITE_KEEP_TABLES:
+            if name in _SQLITE_KEEP_TABLES or name not in migrated_tables:
                 continue
             cursor.execute(f"DELETE FROM [{name}]")
             cleared.append(name)
@@ -572,6 +585,14 @@ def _run_migration(source_type, target_type, target_mysql_cfg):
     # 记录原始后端，便于失败回滚
     orig_type = dm.db_type
     orig_mysql_cfg = dict(dm.mysql_config)
+
+    saved_bootstrap = {}
+    overwrite_backup = None
+    if target_type == 'sqlite':
+        saved_bootstrap = read_bootstrap_db_config()
+        # 本地 SQLite 的同名表会被覆盖，先生成一份完整快照；备份失败则不开始迁移
+        overwrite_backup = backup_sqlite_file(dm.db_path, 'before_overwrite')
+        Log().write_log(f"覆盖本地 SQLite 前已备份到: {overwrite_backup}", 'INFO')
 
     # 准备源连接（在切换单例之前用原始连接读取）
     if source_type == 'mysql':
@@ -631,47 +652,52 @@ def _run_migration(source_type, target_type, target_mysql_cfg):
         total = len(models)
         source_counts = {}
         missing_in_source = []
-        for seq, model in enumerate(models, 1):
-            table_name = model.get_table_name()
-            target_columns = list(model.get_fields().keys())
-            print(f"[迁移] ({seq}/{total}) {table_name} ...", flush=True)
-            try:
-                # 先记下源表行数，作为复制结果的比对基准
-                src_rows = _source_row_count(source_type, src_conn, table_name)
-                source_counts[table_name] = src_rows
-                if src_rows is None:
-                    missing_in_source.append(table_name)
+        # 目标为 SQLite 时所有表放在一个事务里：任何一步失败（或进程被杀）都整体回滚，
+        # 不会留下半成品。MySQL 的 TRUNCATE 会隐式提交，目标为 MySQL 时仍逐批提交。
+        with (dm.transaction() if target_type == 'sqlite' else nullcontext()):
+            for seq, model in enumerate(models, 1):
+                table_name = model.get_table_name()
+                target_columns = list(model.get_fields().keys())
+                print(f"[迁移] ({seq}/{total}) {table_name} ...", flush=True)
+                try:
+                    # 先记下源表行数，作为复制结果的比对基准
+                    src_rows = _source_row_count(source_type, src_conn, table_name)
+                    source_counts[table_name] = src_rows
+                    if src_rows is None:
+                        missing_in_source.append(table_name)
 
-                copied = _copy_table(
-                    dm, source_type, src_conn, table_name, target_columns,
-                    dedup_keys=conflicts.get(table_name, {}).get('keys'))
-                stats[table_name] = copied
-                src_desc = '源库无此表' if src_rows is None else f'源库 {src_rows} 行'
-                print(f"[迁移] ({seq}/{total}) {table_name} 完成，{copied} 行（{src_desc}）", flush=True)
-            except Exception as e:
-                Log().write_log(f"迁移表 {table_name} 失败: {e}", 'ERROR')
-                print(f"[迁移] ({seq}/{total}) {table_name} 失败: {e}", flush=True)
-                stats[table_name] = f"失败: {e}"
-                failed.append(table_name)
+                    copied = _copy_table(
+                        dm, source_type, src_conn, table_name, target_columns,
+                        dedup_keys=conflicts.get(table_name, {}).get('keys'))
+                    if table_name == ConfigModel.get_table_name() and target_type == 'sqlite':
+                        _restore_bootstrap_rows(dm, saved_bootstrap)
+                    stats[table_name] = copied
+                    src_desc = '源库无此表' if src_rows is None else f'源库 {src_rows} 行'
+                    print(f"[迁移] ({seq}/{total}) {table_name} 完成，{copied} 行（{src_desc}）", flush=True)
+                except Exception as e:
+                    Log().write_log(f"迁移表 {table_name} 失败: {e}", 'ERROR')
+                    print(f"[迁移] ({seq}/{total}) {table_name} 失败: {e}", flush=True)
+                    stats[table_name] = f"失败: {e}"
+                    failed.append(table_name)
 
-        if failed:
-            raise RuntimeError(
-                '以下表迁移失败：' + '、'.join(failed) +
-                '；源数据库保持不变，目标库中的数据不完整')
+            if failed:
+                raise RuntimeError(
+                    '以下表迁移失败：' + '、'.join(failed) +
+                    '；源数据库保持不变，目标库中的数据不完整')
 
-        # 与源库行数比对：源表存在却一行都没迁过去（或数量对不上）属于静默漏表，
-        # 必须在写引导配置、清空本地 SQLite 之前拦住
-        row_problems = _check_copied_against_source(stats, source_counts, conflicts)
-        if row_problems:
-            for p in row_problems:
-                Log().write_log(f"迁移行数与源库不符: {p}", 'ERROR')
-            raise RuntimeError(
-                '以下表迁移后行数与源库不符：' + '、'.join(row_problems) +
-                '；源数据库保持不变，目标库中的数据不完整')
+            # 与源库行数比对：源表存在却一行都没迁过去（或数量对不上）属于静默漏表，
+            # 必须在写引导配置、清空本地 SQLite 之前拦住
+            row_problems = _check_copied_against_source(stats, source_counts, conflicts)
+            if row_problems:
+                for p in row_problems:
+                    Log().write_log(f"迁移行数与源库不符: {p}", 'ERROR')
+                raise RuntimeError(
+                    '以下表迁移后行数与源库不符：' + '、'.join(row_problems) +
+                    '；源数据库保持不变，目标库中的数据不完整')
 
         # 持久化引导配置（目标后端成为默认）
         if target_type == 'mysql':
-            write_bootstrap_db_config({
+            saved = write_bootstrap_db_config({
                 'db_type': 'mysql',
                 'mysql_host': target_mysql_cfg.get('host', ''),
                 'mysql_port': str(target_mysql_cfg.get('port') or 3306),
@@ -680,12 +706,17 @@ def _run_migration(source_type, target_type, target_mysql_cfg):
                 'mysql_database': target_mysql_cfg.get('database', ''),
             })
         else:
-            write_bootstrap_db_config({'db_type': 'sqlite'})
+            saved = write_bootstrap_db_config({'db_type': 'sqlite'})
+        if not saved:
+            raise RuntimeError('数据已复制，但保存数据库引导配置失败，仍使用原来的数据库')
 
         # 重新按引导配置加载（确保单例与持久化一致）
         dm.reconfigure()
+        get_db_manager().initialize_database()
         total_rows = sum(v for v in stats.values() if isinstance(v, int))
         message = f'迁移完成：{len(stats)} 张表，共 {total_rows} 行'
+        if overwrite_backup:
+            message += f'\n覆盖前已备份本地 SQLite 到 backup/{os.path.basename(overwrite_backup)}'
         if missing_in_source:
             # 新增模型首次迁移时属正常；但若是本该有数据的表，这里就是唯一的提示
             message += ('\n注意：以下表在源库中不存在，已按空表建立，'
@@ -724,7 +755,7 @@ def _run_migration(source_type, target_type, target_mysql_cfg):
             if not mismatched and purge_backup:
                 # 清理失败不影响已完成的迁移，单独兜底
                 try:
-                    cleared, size_before, size_after = _purge_local_sqlite(dm.db_path)
+                    cleared, size_before, size_after = _purge_local_sqlite(dm.db_path, set(stats))
                     Log().write_log(
                         f"迁移到 MySQL 后已清空本地 SQLite {len(cleared)} 张表，"
                         f"文件 {_format_size(size_before)} -> {_format_size(size_after)}", 'INFO')
@@ -740,7 +771,7 @@ def _run_migration(source_type, target_type, target_mysql_cfg):
         Log().write_log(f"数据库迁移失败: {e}", 'ERROR')
         # 回滚到原始后端
         try:
-            dm.apply_backend(orig_type, orig_mysql_cfg if orig_type == 'mysql' else None)
+            dm.apply_backend(orig_type, orig_mysql_cfg if orig_type == 'mysql' else None, allow_fallback=False)
         except Exception:
             pass
         return False, f'迁移失败: {e}', stats
@@ -814,7 +845,7 @@ def _copy_table_upsert(dm, src_conn, table_name, target_columns, pk_columns):
 
     与 _copy_table 的整表覆盖不同，这里不清空目标表：
     - 有主键的表用 INSERT ... ON DUPLICATE KEY UPDATE，按主键增量同步新增/变更的行
-    - 没有主键的表无法判重，退化为直接 INSERT（重复运行会累加，属已知限制）
+    - 没有主键的表无法判重，在同一事务内先清空再整表写入（失败则回滚，保留上次的备份）
     返回本次同步的行数。
     """
     if not _source_table_exists('mysql', src_conn, table_name):
@@ -848,12 +879,15 @@ def _copy_table_upsert(dm, src_conn, table_name, target_columns, pk_columns):
             sql = f"INSERT INTO [{table_name}] ({col_sql}) VALUES ({placeholders})"
 
         total = 0
-        while True:
-            chunk = cursor.fetchmany(_BATCH)
-            if not chunk:
-                break
-            dm.execute_many(sql, [tuple(row[i] for i in picks) for row in chunk])
-            total += len(chunk)
+        with (nullcontext() if pk_in_use else dm.transaction()):
+            if not pk_in_use:
+                dm.execute_update(f"DELETE FROM [{table_name}]")
+            while True:
+                chunk = cursor.fetchmany(_BATCH)
+                if not chunk:
+                    break
+                dm.execute_many(sql, [tuple(row[i] for i in picks) for row in chunk])
+                total += len(chunk)
         return total
     finally:
         try:
@@ -936,7 +970,7 @@ def _run_backup_to_mysql(target_cfg):
     finally:
         # 备份目标不应成为生效后端，无论成败都切回原配置
         try:
-            dm.apply_backend(orig_type, orig_mysql_cfg if orig_type == 'mysql' else None)
+            dm.apply_backend(orig_type, orig_mysql_cfg if orig_type == 'mysql' else None, allow_fallback=False)
         except Exception as e:
             Log().write_log(f"备份后恢复原数据库后端失败: {e}", 'ERROR')
         try:
@@ -1010,17 +1044,30 @@ class DatabaseMigration:
             if 'database' in mysql:
                 payload['mysql_database'] = mysql.get('database', '')
 
+            previous = read_bootstrap_db_config()
             if not write_bootstrap_db_config(payload):
                 return jsonify({'error': '保存配置失败'}), 500
 
             DatabaseManager().reconfigure()
             active = DatabaseManager().db_type
             if db_type == 'mysql' and active != 'mysql':
+                # 连不上的配置不能留在引导配置里（下次启动会一直等它），恢复保存前的配置
+                write_bootstrap_db_config(previous)
+                DatabaseManager().reconfigure()
+                active = DatabaseManager().db_type
                 return jsonify({
                     'success': False,
-                    'error': 'MySQL 连接失败，已回退到 SQLite，请检查连接参数',
+                    'error': 'MySQL 连接失败，配置未保存，请检查连接参数',
                     'active': active,
                 }), 400
+
+            # 切到的库可能是空库或旧版本建的，按当前模型补齐缺少的表 / 列 / 索引
+            if not get_db_manager().initialize_database():
+                return jsonify({
+                    'success': False,
+                    'error': f'已切换到 {active}，但部分表结构初始化失败，详情请查看后端控制台输出',
+                    'active': active,
+                }), 500
 
             Log().write_log(f"数据库后端已切换为: {active}", 'INFO')
             return jsonify({'success': True, 'active': active, 'message': f'已切换到 {active}'})

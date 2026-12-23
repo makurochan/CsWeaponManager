@@ -239,11 +239,11 @@ class SellInsert:
                 sell_record.status = weapon_status
                 if weapon_status_sub is not None:
                     sell_record.status_sub = weapon_status_sub
-                sell_record.save()
-                sell_updated_count += 1
-            print(f"更新通用sell表成功: 共更新{sell_updated_count}条记录")
+                if sell_record.save():
+                    sell_updated_count += 1
+            print(f"更新通用sell表: 成功{sell_updated_count}/{len(sell_records)}条")
 
-            if yyyp_saved:
+            if yyyp_saved and sell_updated_count == len(sell_records):
                 return jsonify({'success': True, 'message': '更新成功'}), 200
             else:
                 return jsonify({'success': False, 'error': '更新失败'}), 500

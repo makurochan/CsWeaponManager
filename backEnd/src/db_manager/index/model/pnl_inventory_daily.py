@@ -21,7 +21,7 @@ class PnlInventoryDailyModel(BaseModel):
     @classmethod
     def get_fields(cls) -> Dict[str, Dict[str, Any]]:
         return {
-            'id': {'type': 'INTEGER', 'primary_key': True, 'not_null': True},
+            'id': {'type': 'INTEGER', 'primary_key': True, 'autoincrement': True, 'not_null': True},
             'snapshot_date': {'type': 'TEXT', 'not_null': True, 'comment': '快照日期 YYYY-MM-DD'},
             'data_user': {'type': 'TEXT', 'not_null': True, 'comment': '账号(Steam ID)'},
             # 库存(steam_inventory, if_inventory=1)

@@ -2,10 +2,11 @@
 lent 查询模块
 提供 Spider 所需的出租记录查询接口
 """
-from flask import jsonify
+from flask import jsonify, request
 from src.units.now_time import today
 from src.db_manager.youpin.model.yyyp_lent import YyypLentModel
 from src.db_manager.index.model.lent import LentModel
+from src.use_spider.trade_status import LEASE_FINAL, sql_in
 
 
 class LentQuery:
@@ -50,14 +51,23 @@ class LentQuery:
             return jsonify(0), 500
 
     @staticmethod
-    def get_now_lenting_list():
-        """获取当前需要更新状态的租赁订单列表（未完成且已到达或超过结束时间）"""
+    def get_now_lenting_list(data_user=None):
+        """
+        获取当前需要更新状态的租赁订单列表：排除终态，租赁中 / 转租中的只取已到期的
+        data_user 可放在路径或 ?data_user= 中，不传则返回所有账号
+        """
         try:
-            current_time = today()
-            records = YyypLentModel.find_all(
-                where=" status IN ('租赁中', '转租中') AND lean_end_time <= ? or lean_end_time is null and status != '已取消'",
-                params=(current_time,)
+            data_user = data_user or request.args.get('data_user')
+            where = (
+                f"(status IS NULL OR status NOT IN ({sql_in(LEASE_FINAL)})) "
+                "AND (lean_end_time IS NULL OR lean_end_time <= ? "
+                "OR status IS NULL OR status NOT IN ('租赁中', '转租中'))"
             )
+            params = (today(),)
+            if data_user:
+                where += " AND data_user = ?"
+                params += (data_user,)
+            records = YyypLentModel.find_all(where=where, params=params)
             data = [[record.ID] for record in records]
             return jsonify(data), 200
         except Exception as e:
